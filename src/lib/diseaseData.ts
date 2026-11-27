@@ -22,7 +22,7 @@ class DiseaseDatabase {
     if (this.loaded) return;
 
     try {
-      const response = await fetch('/plant_diseases.csv');
+      const response = await fetch(`/plant_diseases.csv?v=${Date.now()}`, { cache: 'no-store' });
       if (!response.ok) {
         console.warn('Disease dataset not found, using fallback data');
         this.diseases = this.getFallbackDiseases();
@@ -42,7 +42,7 @@ class DiseaseDatabase {
   }
 
   private parseCSV(text: string): PlantDisease[] {
-    const lines = text.trim().split('\n');
+    const lines = text.replace(/^\uFEFF/, '').trim().split(/\r?\n/);
     if (lines.length < 2) return this.getFallbackDiseases();
 
     const headers = lines[0].split(',').map((h) => h.trim());
@@ -50,7 +50,8 @@ class DiseaseDatabase {
 
     for (let i = 1; i < lines.length; i++) {
       const values = this.parseCSVLine(lines[i]);
-      if (values.length !== headers.length) continue;
+      if (values.length < headers.length - 1) continue;
+      while (values.length < headers.length) values.push('');
 
       const disease: PlantDisease = {
         plant_type: values[0] || '',
@@ -168,36 +169,45 @@ class DiseaseDatabase {
     symptomKeywords?: string[],
     confidence?: number
   ): PlantDisease | null {
-    let candidates = [...this.diseases];
+    const keywords = (symptomKeywords || [])
+      .map((keyword) => String(keyword).toLowerCase())
+      .map((keyword) => keyword.trim())
+      .filter(Boolean);
+    const normalizedPlant = plantType?.trim().toLowerCase() || '';
+    const threshold = confidence ?? 0;
 
-    // Filter by plant type if provided
-    if (plantType) {
-      const plantMatches = this.getDiseasesByPlant(plantType);
-      if (plantMatches.length > 0) {
-        candidates = plantMatches;
-      }
-    }
+    const ranked = this.diseases
+      .filter((disease) => disease.confidence >= threshold - 0.1)
+      .map((disease) => {
+        let score = disease.confidence * 0.45;
+        const diseasePlant = disease.plant_type.toLowerCase();
+        if (normalizedPlant && (diseasePlant.includes(normalizedPlant) || normalizedPlant.includes(diseasePlant))) {
+          score += 0.35;
+        }
 
-    // Filter by symptoms if provided
-    if (symptomKeywords && symptomKeywords.length > 0) {
-      const symptomMatches = this.getDiseasesBySymptoms(symptomKeywords);
-      if (symptomMatches.length > 0) {
-        candidates = symptomMatches;
-      }
-    }
+        const diseaseText = [
+          disease.disease_name,
+          disease.symptoms,
+        ].join(' ').toLowerCase();
 
-    // Filter by confidence if provided
-    if (confidence !== undefined) {
-      const confidentMatches = candidates.filter((d) => d.confidence >= confidence - 0.1);
-      if (confidentMatches.length > 0) {
-        candidates = confidentMatches;
-      }
-    }
+        for (const keyword of keywords) {
+          const words = keyword.split(/\s+/).filter((word) => word.length > 2);
+          for (const word of words) {
+            if (diseaseText.includes(word)) {
+              score += 0.12;
+            }
+          }
+        }
 
-    if (candidates.length === 0) return null;
+        return { disease, score };
+      })
+      .sort((a, b) =>
+        b.score - a.score ||
+        b.disease.confidence - a.disease.confidence ||
+        a.disease.disease_name.localeCompare(b.disease.disease_name)
+      );
 
-    // Return random candidate from filtered list for variety
-    return candidates[Math.floor(Math.random() * candidates.length)];
+    return ranked[0]?.disease ?? null;
   }
 
   private getFallbackDiseases(): PlantDisease[] {

@@ -27,6 +27,16 @@ dist/
 supabase/.branches/
 supabase/.temp/
 
+# Vercel
+.vercel/
+
+# Python / Backend
+.venv/
+backend/.venv/
+backend/__pycache__/
+backend/*.sqlite3
+test-upload.png
+
 # Build output
 *.tsbuildinfo
 coverage/

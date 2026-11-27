@@ -3,6 +3,7 @@ import { useAuth } from '@/contexts/AuthContext';
 import { GlassCard } from '@/components/common/GlassCard';
 import { SeasonalHero } from '@/components/common/SeasonalHero';
 import { AlertPanel } from '@/components/common/AlertPanel';
+import { Badge } from '@/components/ui/badge';
 import { Progress } from '@/components/ui/progress';
 import { getDashboardStats, getIrrigationSchedules, getCropPlans, getUnreadAlertCount } from '@/db/api';
 import type { DashboardStats, IrrigationSchedule, CropPlan } from '@/types/types';
@@ -160,7 +161,7 @@ export default function UrbanDashboard() {
           <div className="flex items-center justify-between">
             <div>
               <p className="text-sm text-muted-foreground">Alerts</p>
-              <p className="text-2xl font-bold">3</p>
+              <p className="text-2xl font-bold">{alertCount}</p>
             </div>
             <div className="h-12 w-12 rounded-full bg-destructive/10 flex items-center justify-center">
               <Bell className="h-6 w-6 text-destructive" />

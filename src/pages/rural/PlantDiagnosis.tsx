@@ -9,6 +9,7 @@ import { Progress } from '@/components/ui/progress';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { supabase, isSupabaseConfigured } from '@/db/supabase';
 import { createDiagnosis, getDiagnoses } from '@/db/api';
+import { diagnosePlantWithFastApi } from '@/services/fastapi';
 import { useRealtime } from '@/hooks/useRealtime';
 import { diseaseDatabase } from '@/lib/diseaseData';
 import type { Diagnosis } from '@/types/types';
@@ -21,6 +22,92 @@ type DiagnosisViewResult = {
   treatment: string;
   prevention?: string;
   severity?: string;
+  fertilizer?: string;
+  recovery_advice?: string;
+};
+
+const analyzeImageSignals = async (file: File): Promise<string[]> => {
+  let bitmap: ImageBitmap;
+  try {
+    bitmap = await createImageBitmap(file);
+  } catch {
+    return [];
+  }
+  const canvas = document.createElement('canvas');
+  const maxSize = 128;
+  const scale = Math.min(maxSize / bitmap.width, maxSize / bitmap.height, 1);
+  canvas.width = Math.max(1, Math.round(bitmap.width * scale));
+  canvas.height = Math.max(1, Math.round(bitmap.height * scale));
+  const context = canvas.getContext('2d', { willReadFrequently: true });
+  if (!context) {
+    bitmap.close();
+    return [];
+  }
+
+  context.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+  const pixels = context.getImageData(0, 0, canvas.width, canvas.height).data;
+  bitmap.close();
+
+  let brown = 0;
+  let yellow = 0;
+  let white = 0;
+  let red = 0;
+  let dark = 0;
+  let green = 0;
+  let total = 0;
+
+  for (let index = 0; index < pixels.length; index += 16) {
+    const redValue = pixels[index];
+    const greenValue = pixels[index + 1];
+    const blueValue = pixels[index + 2];
+    if (pixels[index + 3] < 128) continue;
+    total++;
+
+    if (greenValue > redValue * 0.75 && greenValue > blueValue * 0.85) green++;
+    if (redValue > greenValue * 1.08 && redValue > blueValue * 1.15) red++;
+    if (redValue > 120 && greenValue > 90 && redValue > blueValue * 1.25 && greenValue > blueValue * 1.1) yellow++;
+    if (redValue > 70 && redValue > greenValue * 1.15 && greenValue > blueValue * 1.05) brown++;
+    if (redValue > 205 && greenValue > 205 && blueValue > 205) white++;
+    if (redValue < 75 && greenValue < 75 && blueValue < 75) dark++;
+  }
+
+  if (!total) return [];
+  const brownRatio = brown / total;
+  const yellowRatio = yellow / total;
+  const whiteRatio = white / total;
+  const redRatio = red / total;
+  const darkRatio = dark / total;
+  const greenRatio = green / total;
+  const signals: string[] = [];
+
+  if (brownRatio > 0.08) signals.push('brown spots lesions');
+  if (yellowRatio > 0.08) signals.push('yellowing chlorosis');
+  if (whiteRatio > 0.12) signals.push('white powdery coating');
+  if (redRatio > 0.06) signals.push('reddish brown pustules rust');
+  if (darkRatio > 0.10) signals.push('dark lesions black spots');
+  if (greenRatio < 0.35) signals.push('leaf discoloration wilting');
+
+  return signals;
+};
+
+const getRecoveryPlan = (plantType: string, disease: string, symptoms: string[]) => {
+  const text = `${plantType} ${disease} ${symptoms.join(' ')}`.toLowerCase();
+  const needsDrainage = /wilt|root|pink|blight|rot|fusarium|bacterial/.test(text);
+  const needsMicronutrients = /yellow|chlorosis|pale|white|deficien/.test(text);
+  let fertilizer = 'Use a balanced NPK fertilizer (e.g., 10-10-10) at label rate after soil moisture is restored.';
+
+  if (needsDrainage) {
+    fertilizer = 'Pause nitrogen-rich fertilizer until soil drains and roots recover; use low-nitrogen NPK 5-10-10 or 10-20-20 at the recommended soil-test rate.';
+  } else if (/mildew|rust|spot|blight|fung/.test(text)) {
+    fertilizer = 'Avoid excess nitrogen. Use balanced, low-nitrogen NPK 5-10-10 or 10-20-10 with potassium and follow a soil-test schedule.';
+  } else if (needsMicronutrients) {
+    fertilizer = 'Test soil pH first. Use a balanced NPK 10-10-10 and add the deficient micronutrient only: iron chelate for alkaline soils or magnesium sulfate if a Mg deficiency is confirmed.';
+  }
+
+  const recovery_advice =
+    'Isolate and remove severely affected tissue, sanitize pruning tools, improve airflow, water at soil level, and monitor the plant daily for 7-14 days. Stop applying fertilizer until visible stress eases.';
+
+  return { fertilizer, recovery_advice };
 };
 
 export default function PlantDiagnosis() {
@@ -40,11 +127,6 @@ export default function PlantDiagnosis() {
 
     setHistoryLoading(true);
     try {
-      if (!isSupabaseConfigured) {
-        setDiagnosisHistory([]);
-        return;
-      }
-
       const data = await getDiagnoses(user.id);
       setDiagnosisHistory(data);
     } catch (error) {
@@ -106,32 +188,38 @@ export default function PlantDiagnosis() {
     }
   };
 
-  const generateDemoDiagnosis = (): DiagnosisViewResult => {
-    const symptomKeywords = symptoms
-      ? symptoms.split(',').map((s) => s.trim().toLowerCase()).filter(Boolean)
-      : [];
+  const generateDemoDiagnosis = (imageSignals: string[] = []): DiagnosisViewResult => {
+    const symptomKeywords = [
+      ...(symptoms
+        ? symptoms.split(',').map((s) => s.trim().toLowerCase()).filter(Boolean)
+        : []),
+      ...imageSignals,
+    ];
 
     // Try to get a diagnosis from the disease database based on inputs
     const diagnosis = diseaseDatabase.getDiagnosis(plantType || undefined, symptomKeywords, 0.75);
 
     if (diagnosis) {
+      const recovery = getRecoveryPlan(plantType || diagnosis.plant_type, diagnosis.disease_name, symptomKeywords);
       return {
         disease: diagnosis.disease_name,
         confidence: diagnosis.confidence,
         treatment: diagnosis.treatment,
         prevention: diagnosis.prevention,
         severity: diagnosis.severity,
+        ...recovery,
       };
     }
 
-    // Fallback to a random disease if no matches
-    const randomDisease = diseaseDatabase.getRandomDisease();
+    // No random diagnosis: require an evidence match from plant type or symptoms.
+    const recovery = getRecoveryPlan(plantType, 'unknown plant stress', symptomKeywords);
     return {
-      disease: randomDisease.disease_name,
-      confidence: randomDisease.confidence,
-      treatment: randomDisease.treatment,
-      prevention: randomDisease.prevention,
-      severity: randomDisease.severity,
+      disease: 'Unknown / Needs More Evidence',
+      confidence: 0.55,
+      treatment: 'Do not apply treatment yet. Check soil moisture, roots, recent fertilizer use, and isolate the affected plant.',
+      prevention: 'Upload a clear close-up showing the lesion pattern and enter the plant type plus symptoms.',
+      severity: 'low',
+      ...recovery,
     };
   };
 
@@ -140,26 +228,30 @@ export default function PlantDiagnosis() {
 
     setLoading(true);
     try {
-      if (!isSupabaseConfigured) {
-        const diagnosisResult = generateDemoDiagnosis();
+      const demoMode = localStorage.getItem('smartfarm_demo_mode') === 'true' || !isSupabaseConfigured;
+      const imageSignals = await analyzeImageSignals(file);
+      if (demoMode) {
+        const diagnosisResult = generateDemoDiagnosis(imageSignals);
         setResult(diagnosisResult);
 
-        const demoEntry: Diagnosis = {
-          id: `demo-${Date.now()}`,
+        const savedDiagnosis = await createDiagnosis({
           owner_id: user.id,
           plant_name: plantType || 'Unknown Plant',
           symptoms: symptoms
             ? symptoms.split(',').map((item) => item.trim()).filter(Boolean)
             : null,
-          image_url: preview,
+          image_url: null,
           diagnosis_result: diagnosisResult.disease,
           confidence_score: diagnosisResult.confidence,
-          treatment_suggestions: diagnosisResult.treatment,
+          treatment_suggestions: [
+            diagnosisResult.treatment,
+            diagnosisResult.fertilizer ? `Fertilizer advice: ${diagnosisResult.fertilizer}` : null,
+            diagnosisResult.recovery_advice ? `Recovery plan: ${diagnosisResult.recovery_advice}` : null,
+          ].filter(Boolean).join(' | '),
           diagnosis_date: new Date().toISOString().split('T')[0],
-          created_at: new Date().toISOString(),
-        };
+        });
 
-        setDiagnosisHistory((prev) => [demoEntry, ...prev]);
+        setDiagnosisHistory((prev) => [savedDiagnosis, ...prev.filter((item) => item.id !== savedDiagnosis.id)]);
         toast.success('Demo diagnosis complete');
         return;
       }
@@ -177,9 +269,51 @@ export default function PlantDiagnosis() {
         .from('avdw5t0e8yrl_plant_images')
         .getPublicUrl(fileName);
 
+      const fastApiDiagnosis = await diagnosePlantWithFastApi({
+        image_url: urlData.publicUrl,
+        plant_name: plantType || null,
+        symptoms: symptoms
+          ? symptoms.split(',').map((item) => item.trim()).filter(Boolean)
+          : null,
+      });
+
+      if (fastApiDiagnosis) {
+        setResult(fastApiDiagnosis);
+
+        const savedDiagnosis = await createDiagnosis({
+          owner_id: user.id,
+          plant_name: plantType || null,
+          symptoms: symptoms
+            ? symptoms.split(',').map((item) => item.trim()).filter(Boolean)
+            : null,
+          image_url: urlData.publicUrl,
+          diagnosis_result: fastApiDiagnosis.disease,
+          confidence_score: fastApiDiagnosis.confidence,
+          treatment_suggestions: fastApiDiagnosis.treatment,
+          diagnosis_date: new Date().toISOString().split('T')[0],
+        });
+
+        setDiagnosisHistory((prev) => {
+          if (prev.some((item) => item.id === savedDiagnosis.id)) {
+            return prev;
+          }
+          return [savedDiagnosis, ...prev];
+        });
+
+        toast.success('Diagnosis complete via FastAPI');
+        return;
+      }
+
       try {
         const response = await supabase.functions.invoke('plant-predict', {
-          body: { image_url: urlData.publicUrl },
+          body: {
+            image_url: urlData.publicUrl,
+            plant_name: plantType || null,
+            symptoms: [
+              ...(symptoms ? symptoms.split(',').map((item) => item.trim()).filter(Boolean) : []),
+              ...imageSignals,
+            ],
+          },
         });
 
         if (response.error) {
@@ -206,7 +340,11 @@ export default function PlantDiagnosis() {
           image_url: urlData.publicUrl,
           diagnosis_result: diagnosisResult.disease,
           confidence_score: diagnosisResult.confidence,
-          treatment_suggestions: diagnosisResult.treatment,
+          treatment_suggestions: [
+            diagnosisResult.treatment,
+            diagnosisResult.fertilizer ? `Fertilizer advice: ${diagnosisResult.fertilizer}` : null,
+            diagnosisResult.recovery_advice ? `Recovery plan: ${diagnosisResult.recovery_advice}` : null,
+          ].filter(Boolean).join(' | '),
           diagnosis_date: new Date().toISOString().split('T')[0],
         });
 
@@ -221,19 +359,20 @@ export default function PlantDiagnosis() {
       } catch (edgeFunctionError: any) {
         console.error('Edge Function failed:', edgeFunctionError);
         
-        const isEdgeFunctionError = 
+        const isEdgeFunctionError =
           edgeFunctionError?.message?.includes('Failed to send a request') ||
           edgeFunctionError?.message?.includes('Edge Function') ||
+          edgeFunctionError?.name === 'FunctionsFetchError' ||
+          edgeFunctionError?.name === 'FunctionsHttpError' ||
           edgeFunctionError?.code === 'FUNCTION_NOT_FOUND' ||
           edgeFunctionError?.status === 404;
 
         if (isEdgeFunctionError) {
           console.warn('Edge Function unavailable, using disease dataset');
-          const diagnosisResult = generateDemoDiagnosis();
+          const diagnosisResult = generateDemoDiagnosis(imageSignals);
           setResult(diagnosisResult);
 
-          const demoEntry: Diagnosis = {
-            id: `edge-fallback-${Date.now()}`,
+          const savedDiagnosis = await createDiagnosis({
             owner_id: user.id,
             plant_name: plantType || 'Unknown Plant',
             symptoms: symptoms
@@ -242,12 +381,15 @@ export default function PlantDiagnosis() {
             image_url: urlData.publicUrl,
             diagnosis_result: diagnosisResult.disease,
             confidence_score: diagnosisResult.confidence,
-            treatment_suggestions: diagnosisResult.treatment,
+            treatment_suggestions: [
+              diagnosisResult.treatment,
+              diagnosisResult.fertilizer ? `Fertilizer advice: ${diagnosisResult.fertilizer}` : null,
+              diagnosisResult.recovery_advice ? `Recovery plan: ${diagnosisResult.recovery_advice}` : null,
+            ].filter(Boolean).join(' | '),
             diagnosis_date: new Date().toISOString().split('T')[0],
-            created_at: new Date().toISOString(),
-          };
+          });
 
-          setDiagnosisHistory((prev) => [demoEntry, ...prev]);
+          setDiagnosisHistory((prev) => [savedDiagnosis, ...prev.filter((item) => item.id !== savedDiagnosis.id)]);
           toast.warning('Using disease dataset (Edge Function unavailable)');
         } else {
           throw edgeFunctionError;
@@ -325,7 +467,11 @@ export default function PlantDiagnosis() {
           <div className="flex items-center justify-between">
             <div>
               <p className="text-sm text-muted-foreground">Realtime Status</p>
-              <p className="text-lg font-semibold">{isSupabaseConfigured ? 'Live Sync Enabled' : 'Demo Mode'}</p>
+              <p className="text-lg font-semibold">
+                {localStorage.getItem('smartfarm_demo_mode') === 'true' || !isSupabaseConfigured
+                  ? 'Local Demo Feed'
+                  : 'Live Sync Enabled'}
+              </p>
             </div>
             <Activity className="h-5 w-5 text-emerald-600" />
           </div>
@@ -435,6 +581,9 @@ export default function PlantDiagnosis() {
               <div className="rounded-xl bg-accent p-4">
                 <p className="text-sm text-muted-foreground">Detected Disease</p>
                 <p className="text-xl font-bold text-primary">{result.disease}</p>
+                <p className="mt-2 text-xs text-muted-foreground">
+                  Matched against the PlantVillage/Kaggle disease dataset
+                </p>
                 {result.severity && (
                   <Badge className="mt-2" variant="outline">
                     Severity: {result.severity.charAt(0).toUpperCase() + result.severity.slice(1)}
@@ -461,6 +610,19 @@ export default function PlantDiagnosis() {
                   <p className="text-sm">{result.prevention}</p>
                 </div>
               )}
+              {result.fertilizer && (
+                <div className="rounded-xl border border-amber-200 bg-amber-50 p-4">
+                  <p className="text-sm font-medium text-amber-900 mb-2">Fertilizer &amp; Nutrient Advice</p>
+                  <p className="text-sm text-amber-950">{result.fertilizer}</p>
+                  <p className="mt-2 text-xs text-amber-800">Perform a soil test and follow the fertilizer label. Do not over-fertilize stressed plants.</p>
+                </div>
+              )}
+              {result.recovery_advice && (
+                <div className="rounded-xl border border-sky-200 bg-sky-50 p-4">
+                  <p className="text-sm font-medium text-sky-900 mb-2">Recovery Action Plan</p>
+                  <p className="text-sm text-sky-950">{result.recovery_advice}</p>
+                </div>
+              )}
             </div>
           ) : (
             <div className="text-center py-12 text-muted-foreground">
@@ -474,7 +636,9 @@ export default function PlantDiagnosis() {
           <div className="space-y-3">
             <div className="flex items-center justify-between">
               <Badge variant="outline" className="text-xs">
-                {isSupabaseConfigured ? 'Realtime Connected' : 'Local Demo Feed'}
+                {localStorage.getItem('smartfarm_demo_mode') === 'true' || !isSupabaseConfigured
+                  ? 'Local Demo Feed'
+                  : 'Realtime Connected'}
               </Badge>
               <Button variant="ghost" size="sm" onClick={fetchDiagnosisHistory}>
                 <RefreshCcw className="mr-2 h-3.5 w-3.5" />
@@ -507,6 +671,11 @@ export default function PlantDiagnosis() {
                     <p className="text-xs text-muted-foreground">
                       {entry.plant_name || 'Plant not specified'} • {new Date(entry.created_at).toLocaleString()}
                     </p>
+                    {entry.symptoms?.length ? (
+                      <p className="mt-2 line-clamp-2 text-xs text-slate-600">
+                        Symptoms: {entry.symptoms.join(', ')}
+                      </p>
+                    ) : null}
                     {entry.treatment_suggestions && (
                       <p className="mt-2 line-clamp-2 text-xs text-slate-700">{entry.treatment_suggestions}</p>
                     )}

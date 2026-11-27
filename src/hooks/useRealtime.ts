@@ -1,5 +1,6 @@
 import { useEffect, useRef } from 'react';
-import { supabase } from '@/db/supabase';
+import { supabase, isSupabaseConfigured } from '@/db/supabase';
+import { isFastApiPrimary } from '@/db/fastapi';
 import type { RealtimeChannel } from '@supabase/supabase-js';
 
 interface UseRealtimeOptions {
@@ -26,59 +27,59 @@ export function useRealtime({
   onChange,
 }: UseRealtimeOptions) {
   const channelRef = useRef<RealtimeChannel | null>(null);
+  const handlersRef = useRef({ onInsert, onUpdate, onDelete, onChange });
+  handlersRef.current = { onInsert, onUpdate, onDelete, onChange };
 
   useEffect(() => {
-    // Create unique channel name
-    const channelName = `${table}-${Date.now()}`;
-    
-    // Create channel
+    const isDemo = localStorage.getItem('smartfarm_demo_mode') === 'true';
+    if (!isSupabaseConfigured || isFastApiPrimary || isDemo) {
+      return;
+    }
+
+    const channelName = `${table}-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
     const channel = supabase.channel(channelName);
 
-    // Build subscription config
     const config: any = {
       event,
       schema: 'public',
       table,
     };
 
-    if (filter) {
+    if (filter && !filter.includes('demo-user')) {
       config.filter = filter;
     }
 
-    // Subscribe to changes
     channel.on('postgres_changes', config, (payload) => {
-      console.log(`Realtime event on ${table}:`, payload);
+      const { onInsert: ins, onUpdate: upd, onDelete: del, onChange: chg } = handlersRef.current;
 
-      // Call appropriate handler
-      if (payload.eventType === 'INSERT' && onInsert) {
-        onInsert(payload.new);
-      } else if (payload.eventType === 'UPDATE' && onUpdate) {
-        onUpdate(payload.new);
-      } else if (payload.eventType === 'DELETE' && onDelete) {
-        onDelete(payload.old);
+      if (payload.eventType === 'INSERT' && ins) {
+        ins(payload.new);
+      } else if (payload.eventType === 'UPDATE' && upd) {
+        upd(payload.new);
+      } else if (payload.eventType === 'DELETE' && del) {
+        del(payload.old);
       }
 
-      // Call general change handler
-      if (onChange) {
-        onChange(payload);
+      if (chg) {
+        chg(payload);
       }
     });
 
-    // Subscribe
     channel.subscribe((status) => {
-      console.log(`Realtime subscription status for ${table}:`, status);
+      if (status === 'CHANNEL_ERROR') {
+        console.warn(`Realtime subscription warning for ${table}:`, status);
+      }
     });
 
     channelRef.current = channel;
 
-    // Cleanup on unmount
     return () => {
       if (channelRef.current) {
         supabase.removeChannel(channelRef.current);
         channelRef.current = null;
       }
     };
-  }, [table, event, filter, onInsert, onUpdate, onDelete, onChange]);
+  }, [table, event, filter]);
 
   return channelRef.current;
 }
@@ -90,6 +91,11 @@ export function useRealtimeMultiple(subscriptions: UseRealtimeOptions[]) {
   const channelsRef = useRef<RealtimeChannel[]>([]);
 
   useEffect(() => {
+    const isDemo = localStorage.getItem('smartfarm_demo_mode') === 'true';
+    if (!isSupabaseConfigured || isFastApiPrimary || isDemo) {
+      return;
+    }
+
     const channels: RealtimeChannel[] = [];
 
     subscriptions.forEach((sub, index) => {
@@ -102,13 +108,11 @@ export function useRealtimeMultiple(subscriptions: UseRealtimeOptions[]) {
         table: sub.table,
       };
 
-      if (sub.filter) {
+      if (sub.filter && !sub.filter.includes('demo-user')) {
         config.filter = sub.filter;
       }
 
       channel.on('postgres_changes', config, (payload) => {
-        console.log(`Realtime event on ${sub.table}:`, payload);
-
         if (payload.eventType === 'INSERT' && sub.onInsert) {
           sub.onInsert(payload.new);
         } else if (payload.eventType === 'UPDATE' && sub.onUpdate) {
@@ -122,10 +126,7 @@ export function useRealtimeMultiple(subscriptions: UseRealtimeOptions[]) {
         }
       });
 
-      channel.subscribe((status) => {
-        console.log(`Realtime subscription status for ${sub.table}:`, status);
-      });
-
+      channel.subscribe();
       channels.push(channel);
     });
 

@@ -6,7 +6,6 @@ import { Bar, Line, Pie } from 'react-chartjs-2';
 import { getCrops, getFinancialRecords, getInventory, getLivestock } from '@/db/api';
 import { useRealtime } from '@/hooks/useRealtime';
 import { isSupabaseConfigured } from '@/db/supabase';
-import { DEMO_RURAL_INVENTORY } from '@/lib/demoInventoryData';
 import type { Crop, FinancialRecord, Inventory, Livestock } from '@/types/types';
 import { TrendingUp, TrendingDown, DollarSign, Leaf, Package, Zap, Activity } from 'lucide-react';
 import { toast } from 'sonner';
@@ -37,7 +36,7 @@ export default function Analytics() {
           getCrops(user.id),
           getLivestock(user.id),
           getFinancialRecords(user.id),
-          isSupabaseConfigured ? getInventory(user.id) : Promise.resolve(DEMO_RURAL_INVENTORY),
+          getInventory(user.id),
         ]);
         
         setCrops(cropsData);

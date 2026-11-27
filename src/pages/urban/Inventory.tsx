@@ -4,11 +4,9 @@ import { GlassCard } from '@/components/common/GlassCard';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
-import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogTrigger } from '@/components/ui/dialog';
+import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, DialogTrigger } from '@/components/ui/dialog';
 import { Badge } from '@/components/ui/badge';
 import { getInventory, createInventoryItem } from '@/db/api';
-import { isSupabaseConfigured } from '@/db/supabase';
-import { DEMO_URBAN_INVENTORY } from '@/lib/demoInventoryData';
 import type { Inventory } from '@/types/types';
 import { toast } from 'sonner';
 import { Plus, Wrench } from 'lucide-react';
@@ -29,17 +27,17 @@ export default function UrbanInventory() {
 
   useEffect(() => {
     if (user) {
-      if (!isSupabaseConfigured) {
-        setInventory(DEMO_URBAN_INVENTORY);
-      } else {
-        getInventory(user.id).catch(() => setInventory(DEMO_URBAN_INVENTORY));
-      }
+      getInventory(user.id).then(setInventory).catch(() => setInventory([]));
     }
   }, [user]);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!user) return;
+    if (Number(formData.quantity) < 0 || Number(formData.reorder_threshold) < 0) {
+      toast.error('Quantity and reorder threshold cannot be negative');
+      return;
+    }
 
     try {
       await createInventoryItem({
@@ -82,6 +80,7 @@ export default function UrbanInventory() {
           <DialogContent>
             <DialogHeader>
               <DialogTitle>Add Inventory Item</DialogTitle>
+              <DialogDescription>Track supplies, quantities, units, and reorder thresholds.</DialogDescription>
             </DialogHeader>
             <form onSubmit={handleSubmit} className="space-y-4">
               <div>

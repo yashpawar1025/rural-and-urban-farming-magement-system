@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useAuth } from '@/contexts/AuthContext';
 import { GlassCard } from '@/components/common/GlassCard';
 import { SeasonalHero } from '@/components/common/SeasonalHero';
@@ -6,22 +6,23 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
-import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogTrigger } from '@/components/ui/dialog';
-import { Badge } from '@/components/ui/badge';
-import { getFinancialRecords, createFinancialRecord } from '@/db/api';
+import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, DialogTrigger } from '@/components/ui/dialog';
+import { getFinancialRecords, createFinancialRecord, updateFinancialRecord, deleteFinancialRecord } from '@/db/api';
+import { useRealtime } from '@/hooks/useRealtime';
 import { exportFinancialRecordsToCSV } from '@/lib/csvExport';
 import type { FinancialRecord } from '@/types/types';
 import { toast } from 'sonner';
-import { Plus, TrendingUp, TrendingDown, Download, PieChart as PieChartIcon } from 'lucide-react';
+import { Plus, TrendingUp, TrendingDown, Download, Edit, Trash2 } from 'lucide-react';
 import { Bar, Pie } from 'react-chartjs-2';
-import { Chart as ChartJS, ArcElement } from 'chart.js';
+import { Chart as ChartJS, ArcElement, BarElement, CategoryScale, Legend, LinearScale, Title, Tooltip } from 'chart.js';
 
-ChartJS.register(ArcElement);
+ChartJS.register(ArcElement, BarElement, CategoryScale, LinearScale, Title, Tooltip, Legend);
 
 export default function FinancialManagement() {
   const { user } = useAuth();
   const [records, setRecords] = useState<FinancialRecord[]>([]);
   const [open, setOpen] = useState(false);
+  const [editingId, setEditingId] = useState<string | null>(null);
   const [formData, setFormData] = useState({
     record_type: 'income' as 'income' | 'expense',
     amount: '',
@@ -30,28 +31,70 @@ export default function FinancialManagement() {
     record_date: new Date().toISOString().split('T')[0],
   });
 
-  useEffect(() => {
-    if (user) {
-      getFinancialRecords(user.id).then(setRecords);
+  const refreshRecords = useCallback(async () => {
+    if (!user) return;
+    try {
+      setRecords(await getFinancialRecords(user.id));
+    } catch (error) {
+      console.error('Failed to load financial records:', error);
+      toast.error('Failed to load financial records');
     }
   }, [user]);
+
+  useEffect(() => {
+    refreshRecords();
+  }, [refreshRecords]);
+
+  useRealtime({
+    table: 'financial_records',
+    filter: user ? `owner_id=eq.${user.id}` : undefined,
+    onInsert: (record) => setRecords((current) => [record, ...current.filter((item) => item.id !== record.id)]),
+    onUpdate: (record) => setRecords((current) => current.map((item) => item.id === record.id ? record : item)),
+    onDelete: (record) => setRecords((current) => current.filter((item) => item.id !== record.id)),
+  });
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!user) return;
+    const amount = Number(formData.amount);
+    if (!Number.isFinite(amount) || amount <= 0) {
+      toast.error('Enter a valid amount greater than zero');
+      return;
+    }
+    if (!formData.category.trim()) {
+      toast.error('Enter a transaction category');
+      return;
+    }
 
     try {
-      await createFinancialRecord({
-        owner_id: user.id,
-        ...formData,
-        amount: Number(formData.amount),
-      });
-      toast.success('Record added successfully');
+      if (editingId) {
+        await updateFinancialRecord(editingId, { ...formData, amount });
+        toast.success('Record updated successfully');
+      } else {
+        await createFinancialRecord({
+          owner_id: user.id,
+          ...formData,
+          amount,
+        });
+        toast.success('Record added successfully');
+      }
       setOpen(false);
+      setEditingId(null);
       setFormData({ record_type: 'income', amount: '', category: '', description: '', record_date: new Date().toISOString().split('T')[0] });
-      getFinancialRecords(user.id).then(setRecords);
+      refreshRecords();
     } catch (error) {
       toast.error('Operation failed');
+    }
+  };
+
+  const handleDelete = async (id: string) => {
+    try {
+      await deleteFinancialRecord(id);
+      toast.success('Record deleted');
+      refreshRecords();
+    } catch (error) {
+      console.error('Failed to delete financial record:', error);
+      toast.error('Delete failed');
     }
   };
 
@@ -95,16 +138,37 @@ export default function FinancialManagement() {
     }
   };
 
-  const chartData = {
-    labels: ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun'],
-    datasets: [
-      {
-        label: 'Profit',
-        data: [2000, 3000, 2500, 4000, 3500, 5000],
-        backgroundColor: 'hsl(var(--primary))',
-      },
-    ],
-  };
+  const chartData = useMemo(() => {
+    const now = new Date();
+    const months = Array.from({ length: 6 }, (_, index) => {
+      const date = new Date(now.getFullYear(), now.getMonth() - (5 - index), 1);
+      return {
+        key: `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}`,
+        label: date.toLocaleString(undefined, { month: 'short' }),
+      };
+    });
+
+    const profitByMonth = months.map(({ key }) => {
+      const monthRecords = records.filter((record) => record.record_date.startsWith(key));
+      const income = monthRecords
+        .filter((record) => record.record_type === 'income')
+        .reduce((sum, record) => sum + Number(record.amount), 0);
+      const expenses = monthRecords
+        .filter((record) => record.record_type === 'expense')
+        .reduce((sum, record) => sum + Number(record.amount), 0);
+      return income - expenses;
+    });
+
+    return {
+      labels: months.map((month) => month.label),
+      datasets: [{
+        label: 'Monthly Net Profit',
+        data: profitByMonth,
+        backgroundColor: profitByMonth.map((value) => value >= 0 ? 'hsl(142 71% 45%)' : 'hsl(0 72% 51%)'),
+        borderRadius: 8,
+      }],
+    };
+  }, [records]);
 
   return (
     <div className="p-6 space-y-6">
@@ -122,11 +186,12 @@ export default function FinancialManagement() {
           </Button>
           <Dialog open={open} onOpenChange={setOpen}>
             <DialogTrigger asChild>
-              <Button><Plus className="mr-2 h-4 w-4" /> Add Record</Button>
+              <Button onClick={() => setEditingId(null)}><Plus className="mr-2 h-4 w-4" /> Add Record</Button>
             </DialogTrigger>
             <DialogContent>
             <DialogHeader>
-              <DialogTitle>Add Financial Record</DialogTitle>
+              <DialogTitle>{editingId ? 'Edit Financial Record' : 'Add Financial Record'}</DialogTitle>
+              <DialogDescription>Income and expense entries automatically update monthly profit and Farm Records.</DialogDescription>
             </DialogHeader>
             <form onSubmit={handleSubmit} className="space-y-4">
               <div>
@@ -157,7 +222,7 @@ export default function FinancialManagement() {
                 <Label>Date</Label>
                 <Input type="date" value={formData.record_date} onChange={(e) => setFormData({ ...formData, record_date: e.target.value })} required />
               </div>
-              <Button type="submit" className="w-full">Add Record</Button>
+              <Button type="submit" className="w-full">{editingId ? 'Update Record' : 'Add Record'}</Button>
             </form>
           </DialogContent>
         </Dialog>
@@ -214,9 +279,31 @@ export default function FinancialManagement() {
                 <p className="text-sm text-muted-foreground">{record.description || 'No description'}</p>
                 <p className="text-xs text-muted-foreground">{record.record_date}</p>
               </div>
-              <p className={`font-bold ${record.record_type === 'income' ? 'text-primary' : 'text-destructive'}`}>
-                {record.record_type === 'income' ? '+' : '-'}${Number(record.amount).toFixed(2)}
-              </p>
+              <div className="flex items-center gap-3">
+                <p className={`font-bold ${record.record_type === 'income' ? 'text-primary' : 'text-destructive'}`}>
+                  {record.record_type === 'income' ? '+' : '-'}${Number(record.amount).toFixed(2)}
+                </p>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  onClick={() => {
+                    setEditingId(record.id);
+                    setFormData({
+                      record_type: record.record_type,
+                      amount: String(record.amount),
+                      category: record.category,
+                      description: record.description || '',
+                      record_date: record.record_date,
+                    });
+                    setOpen(true);
+                  }}
+                >
+                  <Edit className="h-4 w-4" />
+                </Button>
+                <Button size="sm" variant="destructive" onClick={() => handleDelete(record.id)}>
+                  <Trash2 className="h-4 w-4" />
+                </Button>
+              </div>
             </div>
           ))}
         </div>

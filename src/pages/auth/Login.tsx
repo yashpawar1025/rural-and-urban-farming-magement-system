@@ -9,17 +9,19 @@ import { toast } from 'sonner';
 import { isSupabaseConfigured } from '@/db/supabase';
 import { AlertCircle, Eye, EyeOff, Sprout, Mail } from 'lucide-react';
 import { Alert, AlertDescription } from '@/components/ui/alert';
-import { Separator } from '@/components/ui/separator';
+import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, DialogTrigger } from '@/components/ui/dialog';
 
 export default function Login() {
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
   const [gmailId, setGmailId] = useState('');
+  const [resetIdentifier, setResetIdentifier] = useState('');
+  const [resetOpen, setResetOpen] = useState(false);
   const [loading, setLoading] = useState(false);
   const [showPassword, setShowPassword] = useState(false);
   const [useGmail, setUseGmail] = useState(false);
   const [errors, setErrors] = useState<{ username?: string; password?: string; gmailId?: string }>({});
-  const { signInWithUsername } = useAuth();
+  const { signInWithUsername, signInWithGmailLink, sendPasswordReset, enterDemoMode } = useAuth();
   const navigate = useNavigate();
   const location = useLocation();
 
@@ -56,27 +58,51 @@ export default function Login() {
 
     setLoading(true);
     setErrors({});
-    
-    let loginUsername = username;
+
     if (useGmail) {
-      // Extract username from Gmail address
-      loginUsername = gmailId.split('@')[0];
+      const { error } = await signInWithGmailLink(gmailId);
+      setLoading(false);
+      if (error) {
+        toast.error(error.message || 'Could not send Gmail login link');
+        setErrors({ gmailId: error.message });
+      } else {
+        toast.success('Check your Gmail inbox for the magic login link!');
+      }
+      return;
     }
-    
-    const { error } = await signInWithUsername(loginUsername, password);
+
+    const { error } = await signInWithUsername(username, password);
     setLoading(false);
 
     if (error) {
       toast.error(error.message || 'Login failed. Please check your credentials.');
-      if (useGmail) {
-        setErrors({ gmailId: 'Gmail or password incorrect' });
-      } else {
-        setErrors({ password: 'Invalid username or password' });
-      }
+      setErrors({ password: 'Invalid username or password' });
     } else {
       toast.success('Login successful!');
       navigate(from, { replace: true });
     }
+  };
+
+  const handlePasswordReset = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!resetIdentifier.trim()) {
+      toast.error('Enter your username or email');
+      return;
+    }
+    const { error } = await sendPasswordReset(resetIdentifier);
+    if (error) {
+      toast.error(error.message);
+    } else {
+      toast.success('Password reset instructions sent if the account exists.');
+      setResetOpen(false);
+      setResetIdentifier('');
+    }
+  };
+
+  const handleDemoLogin = () => {
+    enterDemoMode('Demo Farmer', 'both');
+    toast.success('Entered Demo Mode');
+    navigate(from, { replace: true });
   };
 
   return (
@@ -222,9 +248,31 @@ export default function Login() {
             </form>
 
             <div className="mt-4 space-y-3 text-center text-sm">
-              <Link to="#" className="block text-slate-500 hover:text-emerald-600 transition">
-                Forgot password?
-              </Link>
+              <Button type="button" variant="outline" className="w-full" onClick={handleDemoLogin}>
+                Explore in Demo Mode
+              </Button>
+              <Dialog open={resetOpen} onOpenChange={setResetOpen}>
+                <DialogTrigger asChild>
+                  <button type="button" className="block w-full text-slate-500 hover:text-emerald-600 transition">
+                    Forgot password?
+                  </button>
+                </DialogTrigger>
+                <DialogContent>
+                  <DialogHeader>
+                    <DialogTitle>Reset Password</DialogTitle>
+                    <DialogDescription>Enter your username or email to receive reset instructions.</DialogDescription>
+                  </DialogHeader>
+                  <form onSubmit={handlePasswordReset} className="space-y-4">
+                    <Input
+                      placeholder="Username or email"
+                      value={resetIdentifier}
+                      onChange={(e) => setResetIdentifier(e.target.value)}
+                      required
+                    />
+                    <Button type="submit" className="w-full">Send Reset Link</Button>
+                  </form>
+                </DialogContent>
+              </Dialog>
               <div>
                 Don't have an account?{' '}
                 <Link to="/register" className="text-emerald-600 font-medium hover:text-emerald-700 transition">

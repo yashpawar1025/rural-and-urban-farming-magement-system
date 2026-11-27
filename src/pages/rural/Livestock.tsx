@@ -9,7 +9,7 @@ import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Textarea } from '@/components/ui/textarea';
 import { Skeleton } from '@/components/ui/skeleton';
-import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogTrigger } from '@/components/ui/dialog';
+import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, DialogTrigger } from '@/components/ui/dialog';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Badge } from '@/components/ui/badge';
 import { getLivestock, createLivestock, updateLivestock, deleteLivestock } from '@/db/api';
@@ -172,6 +172,15 @@ export default function LivestockManagement() {
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!user) return;
+    if (!formData.animal_type) {
+      toast.error('Please select an animal type');
+      return;
+    }
+    const animalCount = Number(formData.count);
+    if (!Number.isFinite(animalCount) || animalCount < 1) {
+      toast.error('Animal count must be at least 1');
+      return;
+    }
 
     try {
       if (editingItem) {
@@ -197,6 +206,22 @@ export default function LivestockManagement() {
     } catch (error) {
       console.error('Livestock save failed:', error);
       toast.error('Operation failed');
+    }
+  };
+
+  const adjustCount = async (item: Livestock, change: number) => {
+    const nextCount = item.count + change;
+    if (nextCount < 0) return;
+    try {
+      await updateLivestock(item.id, { count: nextCount });
+      if (nextCount === 0) {
+        await deleteLivestock(item.id);
+      }
+      toast.success(nextCount === 0 ? `${item.animal_type} removed` : `${item.animal_type} count updated`);
+      refreshLivestock();
+    } catch (error) {
+      console.error('Livestock count update failed:', error);
+      toast.error('Could not update animal count');
     }
   };
 
@@ -393,6 +418,7 @@ export default function LivestockManagement() {
           <DialogContent className="max-w-2xl max-h-[90vh] overflow-y-auto">
             <DialogHeader>
               <DialogTitle>{editingItem ? 'Edit Livestock' : 'Add New Livestock'}</DialogTitle>
+              <DialogDescription>Record counts, breed details, veterinary dates, and animal health notes.</DialogDescription>
             </DialogHeader>
             <form onSubmit={handleSubmit} className="space-y-4">
               <div>
@@ -406,7 +432,19 @@ export default function LivestockManagement() {
               <div className="grid grid-cols-2 gap-4">
                 <div>
                   <Label>Animal Type</Label>
-                  <Input value={formData.animal_type} onChange={(e) => setFormData({ ...formData, animal_type: e.target.value })} required placeholder="e.g., Cattle, Poultry" />
+                  <Select
+                    value={formData.animal_type}
+                    onValueChange={(animalType) => setFormData({ ...formData, animal_type: animalType })}
+                  >
+                    <SelectTrigger>
+                      <SelectValue placeholder="Select animal type" />
+                    </SelectTrigger>
+                    <SelectContent>
+                      {['Cattle', 'Goat', 'Poultry', 'Sheep', 'Buffalo', 'Pig', 'Rabbit', 'Duck', 'Horse'].map((animalType) => (
+                        <SelectItem key={animalType} value={animalType}>{animalType}</SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
                 </div>
                 <div>
                   <Label>Breed</Label>
@@ -414,7 +452,7 @@ export default function LivestockManagement() {
                 </div>
                 <div>
                   <Label>Count</Label>
-                  <Input type="number" value={formData.count} onChange={(e) => setFormData({ ...formData, count: e.target.value })} required />
+                  <Input type="number" min="1" value={formData.count} onChange={(e) => setFormData({ ...formData, count: e.target.value })} required />
                 </div>
                 <div>
                   <Label>Date Acquired</Label>
@@ -467,7 +505,11 @@ export default function LivestockManagement() {
                     <h3 className="font-semibold text-lg">{item.animal_type}</h3>
                     {item.breed && <p className="text-sm text-muted-foreground">{item.breed}</p>}
                   </div>
-                  <Badge variant="outline">Count: {item.count}</Badge>
+                  <div className="flex items-center gap-1">
+                    <Button size="sm" variant="outline" className="h-8 w-8 p-0" onClick={() => adjustCount(item, -1)} disabled={item.count <= 0}>-</Button>
+                    <Badge variant="outline" className="min-w-20 justify-center px-2">Count: {item.count}</Badge>
+                    <Button size="sm" variant="outline" className="h-8 w-8 p-0" onClick={() => adjustCount(item, 1)}>+</Button>
+                  </div>
                 </div>
                 <div className={`rounded-xl border px-3 py-2 text-sm ${healthTone}`}>
                   <div className="flex items-center gap-2 font-medium">

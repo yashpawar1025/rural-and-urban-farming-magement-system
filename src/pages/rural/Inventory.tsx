@@ -7,12 +7,11 @@ import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
-import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogTrigger } from '@/components/ui/dialog';
+import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, DialogTrigger } from '@/components/ui/dialog';
 import { Badge } from '@/components/ui/badge';
 import { getInventory, createInventoryItem, updateInventoryItem, deleteInventoryItem } from '@/db/api';
 import { isSupabaseConfigured } from '@/db/supabase';
 import { useRealtime } from '@/hooks/useRealtime';
-import { DEMO_RURAL_INVENTORY } from '@/lib/demoInventoryData';
 import type { Inventory } from '@/types/types';
 import { toast } from 'sonner';
 import { Plus, Edit, Trash2, AlertTriangle, Search, ArrowUpDown, LayoutGrid, List, Package, TrendingDown, TrendingUp, AlertCircle } from 'lucide-react';
@@ -64,11 +63,6 @@ export default function InventoryManagement() {
     if (!user) return;
     setLoading(true);
     try {
-      if (!isSupabaseConfigured) {
-        // Use demo inventory when Supabase is not configured
-        setInventory(DEMO_RURAL_INVENTORY);
-        return;
-      }
       const data = await getInventory(user.id);
       setInventory(data);
     } catch (error) {
@@ -151,6 +145,24 @@ export default function InventoryManagement() {
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!user) return;
+    if (!formData.item_name.trim()) {
+      toast.error('Enter an item name');
+      return;
+    }
+    if (!formData.category) {
+      toast.error('Select an inventory category');
+      return;
+    }
+    const quantity = Number(formData.quantity);
+    const threshold = Number(formData.reorder_threshold);
+    if (!Number.isFinite(quantity) || quantity < 0) {
+      toast.error('Quantity cannot be negative');
+      return;
+    }
+    if (!Number.isFinite(threshold) || threshold < 0) {
+      toast.error('Reorder threshold cannot be negative');
+      return;
+    }
 
     try {
       if (editingItem) {
@@ -187,6 +199,19 @@ export default function InventoryManagement() {
     } catch (error) {
       console.error('Inventory delete failed:', error);
       toast.error('Delete failed');
+    }
+  };
+
+  const adjustQuantity = async (item: Inventory, change: number) => {
+    const nextQuantity = Number(item.quantity) + change;
+    if (nextQuantity < 0) return;
+    try {
+      await updateInventoryItem(item.id, { quantity: nextQuantity });
+      toast.success(`${item.item_name} stock updated`);
+      refreshInventory();
+    } catch (error) {
+      console.error('Inventory quantity update failed:', error);
+      toast.error('Could not update stock quantity');
     }
   };
 
@@ -359,6 +384,7 @@ export default function InventoryManagement() {
           <DialogContent>
             <DialogHeader>
               <DialogTitle>{editingItem ? 'Edit Item' : 'Add New Item'}</DialogTitle>
+              <DialogDescription>Track stock quantity, unit, category, and reorder level.</DialogDescription>
             </DialogHeader>
             <form onSubmit={handleSubmit} className="space-y-4">
               <div>
@@ -420,9 +446,15 @@ export default function InventoryManagement() {
               <div className="text-sm space-y-1">
                 <div className="rounded-xl border border-border bg-slate-50 px-3 py-2">
                   <p className="text-xs text-muted-foreground mb-1">Current Stock</p>
-                  <p className="text-2xl font-bold text-primary">
-                    {item.quantity} <span className="text-base font-normal text-muted-foreground">{item.unit}</span>
-                  </p>
+                  <div className="flex items-center justify-between gap-2">
+                    <p className="text-2xl font-bold text-primary">
+                      {item.quantity} <span className="text-base font-normal text-muted-foreground">{item.unit}</span>
+                    </p>
+                    <div className="flex items-center gap-1">
+                      <Button size="sm" variant="outline" className="h-8 w-8 p-0" onClick={() => adjustQuantity(item, -1)} disabled={item.quantity <= 0}>-</Button>
+                      <Button size="sm" variant="outline" className="h-8 w-8 p-0" onClick={() => adjustQuantity(item, 1)}>+</Button>
+                    </div>
+                  </div>
                 </div>
                 <div className="grid grid-cols-2 gap-2">
                   <div className="rounded-lg bg-slate-50 px-2 py-2">

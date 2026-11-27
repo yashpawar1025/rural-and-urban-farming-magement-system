@@ -1,0 +1,14 @@
+node_modules/
+.venv/
+backend/.venv/
+backend/__pycache__/
+backend/*.sqlite3
+dist/
+.git/
+.supabase/
+supabase/.temp/
+supabase/.branches/
+*.log
+*.tsbuildinfo
+historical_context.txt
+test-upload.png

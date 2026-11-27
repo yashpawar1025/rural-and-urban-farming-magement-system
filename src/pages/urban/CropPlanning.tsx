@@ -5,44 +5,36 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
-import { supabase } from '@/db/supabase';
+import { supabase, isSupabaseConfigured } from '@/db/supabase';
 import { toast } from 'sonner';
 import { Loader2, Sprout } from 'lucide-react';
+import { useAuth } from '@/contexts/AuthContext';
+import { createCropPlan } from '@/db/api';
 
-const DEMO_RECOMMENDATIONS = [
-  {
-    name: 'Tomatoes',
-    description: 'Great for beginners, productive and versatile',
-    expected_yield_per_sqm: 5,
-    care_difficulty: 'Easy',
-  },
-  {
-    name: 'Lettuce',
-    description: 'Fast-growing leafy green, perfect for small spaces',
-    expected_yield_per_sqm: 3,
-    care_difficulty: 'Easy',
-  },
-  {
-    name: 'Herbs (Basil, Mint)',
-    description: 'Aromatic herbs for cooking, require minimal care',
-    expected_yield_per_sqm: 2,
-    care_difficulty: 'Easy',
-  },
-  {
-    name: 'Bell Peppers',
-    description: 'Colorful and nutritious, moderate care needed',
-    expected_yield_per_sqm: 4,
-    care_difficulty: 'Medium',
-  },
-  {
-    name: 'Zucchini',
-    description: 'Prolific producer, grows well in warm seasons',
-    expected_yield_per_sqm: 6,
-    care_difficulty: 'Medium',
-  },
-];
+function buildSmartRecommendations(season: string, soilType: string, availableSpace: number) {
+  const s = season.toLowerCase();
+  const soil = soilType.toLowerCase();
+  const list = [
+    { name: 'Lettuce', description: 'Fast-growing leafy green, perfect for small spaces', expected_yield_per_sqm: 3.0, care_difficulty: 'Easy' },
+    { name: 'Spinach', description: 'Nutrient-rich leafy green suited for cool & mild seasons', expected_yield_per_sqm: 2.5, care_difficulty: 'Easy' },
+    { name: 'Cherry Tomatoes', description: 'Productive vine tomato ideal for patios and raised beds', expected_yield_per_sqm: 5.0, care_difficulty: 'Medium' },
+    { name: 'Herbs (Basil, Mint)', description: 'Aromatic culinary herbs requiring minimal space', expected_yield_per_sqm: 2.0, care_difficulty: 'Easy' },
+    { name: 'Bell Peppers', description: 'Warm-season fruiting crop thriving in well-drained loam', expected_yield_per_sqm: 4.0, care_difficulty: 'Medium' },
+    { name: 'Radish', description: 'Quick 25-day harvest root crop for loose or sandy soils', expected_yield_per_sqm: 3.2, care_difficulty: 'Easy' },
+  ];
+
+  return list
+    .filter((crop) => {
+      if (s === 'winter' && (crop.name === 'Cherry Tomatoes' || crop.name === 'Bell Peppers')) return false;
+      if (soil === 'clay' && crop.name === 'Radish') return false;
+      if (availableSpace < 5 && crop.name === 'Bell Peppers') return false;
+      return true;
+    })
+    .slice(0, 4);
+}
 
 export default function CropPlanning() {
+  const { user } = useAuth();
   const [loading, setLoading] = useState(false);
   const [recommendations, setRecommendations] = useState<any[]>([]);
   const [formData, setFormData] = useState({
@@ -54,50 +46,51 @@ export default function CropPlanning() {
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!formData.season || !formData.soil_type || !formData.location.trim() || Number(formData.available_space) <= 0) {
+      toast.error('Please complete location, season, soil type, and positive space');
+      return;
+    }
     setLoading(true);
 
     try {
-      try {
-        const { data, error } = await supabase.functions.invoke('crops-recommend', {
-          body: {
-            location: formData.location,
-            season: formData.season,
-            soil_type: formData.soil_type,
-            available_space: Number(formData.available_space),
-          },
-        });
+      const demoMode = localStorage.getItem('smartfarm_demo_mode') === 'true' || !isSupabaseConfigured;
+      let recommended = buildSmartRecommendations(
+        formData.season,
+        formData.soil_type,
+        Number(formData.available_space)
+      );
 
-        if (error) {
-          console.error('Edge Function error:', error);
-          throw error;
-        }
+      if (!demoMode) {
+        try {
+          const { data, error } = await supabase.functions.invoke('crops-recommend', {
+            body: {
+              location: formData.location,
+              season: formData.season,
+              soil_type: formData.soil_type,
+              available_space: Number(formData.available_space),
+            },
+          });
 
-        if (!data?.recommended_crops) {
-          throw new Error('No recommendations from Edge Function');
-        }
-
-        setRecommendations(data.recommended_crops || []);
-        toast.success('Recommendations generated successfully');
-      } catch (edgeFunctionError: any) {
-        console.error('Edge Function failed:', edgeFunctionError);
-
-        // Check if this is an Edge Function deployment/connection error
-        const isEdgeFunctionError = 
-          edgeFunctionError?.message?.includes('Failed to send a request') ||
-          edgeFunctionError?.message?.includes('Edge Function') ||
-          edgeFunctionError?.code === 'FUNCTION_NOT_FOUND' ||
-          edgeFunctionError?.status === 404;
-
-        if (isEdgeFunctionError) {
-          // Fallback to demo recommendations when Edge Function is not available
-          console.warn('Edge Function unavailable, using demo recommendations');
-          setRecommendations(DEMO_RECOMMENDATIONS);
-          toast.warning('Using demo recommendations (Edge Function unavailable)');
-        } else {
-          // Re-throw non-Edge-Function errors
-          throw edgeFunctionError;
+          if (!error && data?.recommended_crops?.length) {
+            recommended = data.recommended_crops;
+          }
+        } catch (edgeFunctionError) {
+          console.warn('Edge Function unavailable, using built-in crop recommender:', edgeFunctionError);
         }
       }
+
+      setRecommendations(recommended);
+      if (user) {
+        await createCropPlan({
+          owner_id: user.id,
+          location: formData.location.trim(),
+          season: formData.season,
+          soil_type: formData.soil_type,
+          available_space: Number(formData.available_space),
+          recommended_crops: recommended,
+        });
+      }
+      toast.success('Crop plan generated & saved!');
     } catch (error: any) {
       toast.error(error?.message || 'Failed to get recommendations');
       console.error('Error:', error);

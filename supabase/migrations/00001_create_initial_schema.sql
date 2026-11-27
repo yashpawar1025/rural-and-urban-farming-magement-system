@@ -1,23 +1,16 @@
--- Create user role enum
-CREATE TYPE public.user_role AS ENUM ('user', 'admin');
-
--- Create farm type enum
-CREATE TYPE public.farm_type AS ENUM ('rural', 'urban', 'both');
-
--- Create growth stage enum
-CREATE TYPE public.growth_stage AS ENUM ('seedling', 'vegetative', 'flowering', 'harvest');
-
--- Create order status enum
-CREATE TYPE public.order_status AS ENUM ('pending', 'confirmed', 'shipped', 'delivered');
-
--- Create alert type enum
-CREATE TYPE public.alert_type AS ENUM ('low_water', 'disease_detected', 'weather_warning', 'low_stock', 'maintenance_due');
+-- Create enums safely (idempotent)
+DO $$ BEGIN CREATE TYPE public.user_role AS ENUM ('user', 'admin'); EXCEPTION WHEN duplicate_object THEN NULL; END $$;
+DO $$ BEGIN CREATE TYPE public.farm_type AS ENUM ('rural', 'urban', 'both'); EXCEPTION WHEN duplicate_object THEN NULL; END $$;
+DO $$ BEGIN CREATE TYPE public.growth_stage AS ENUM ('seedling', 'vegetative', 'flowering', 'harvest'); EXCEPTION WHEN duplicate_object THEN NULL; END $$;
+DO $$ BEGIN CREATE TYPE public.order_status AS ENUM ('pending', 'confirmed', 'shipped', 'delivered'); EXCEPTION WHEN duplicate_object THEN NULL; END $$;
+DO $$ BEGIN CREATE TYPE public.alert_type AS ENUM ('low_water', 'disease_detected', 'weather_warning', 'low_stock', 'maintenance_due'); EXCEPTION WHEN duplicate_object THEN NULL; END $$;
 
 -- Create profiles table
 CREATE TABLE public.profiles (
   id uuid PRIMARY KEY REFERENCES auth.users(id) ON DELETE CASCADE,
   username text UNIQUE NOT NULL,
   email text,
+  gmail_id text,
   phone text,
   role user_role NOT NULL DEFAULT 'user',
   farm_type farm_type NOT NULL DEFAULT 'both',
@@ -229,95 +222,133 @@ CREATE TABLE public.farm_mapping (
   UNIQUE(owner_id, grid_position)
 );
 
+-- Indexes for ownership & query performance
+CREATE INDEX IF NOT EXISTS idx_crops_owner_id ON public.crops(owner_id);
+CREATE INDEX IF NOT EXISTS idx_livestock_owner_id ON public.livestock(owner_id);
+CREATE INDEX IF NOT EXISTS idx_inventory_owner_id ON public.inventory(owner_id);
+CREATE INDEX IF NOT EXISTS idx_equipment_owner_id ON public.equipment(owner_id);
+CREATE INDEX IF NOT EXISTS idx_financial_records_owner_id ON public.financial_records(owner_id);
+CREATE INDEX IF NOT EXISTS idx_products_owner_id ON public.products(owner_id);
+CREATE INDEX IF NOT EXISTS idx_orders_seller_id ON public.orders(seller_id);
+CREATE INDEX IF NOT EXISTS idx_orders_product_id ON public.orders(product_id);
+CREATE INDEX IF NOT EXISTS idx_alerts_user_id ON public.alerts(user_id);
+CREATE INDEX IF NOT EXISTS idx_farm_logs_owner_id ON public.farm_logs(owner_id);
+CREATE INDEX IF NOT EXISTS idx_crop_plans_owner_id ON public.crop_plans(owner_id);
+CREATE INDEX IF NOT EXISTS idx_irrigation_schedules_owner_id ON public.irrigation_schedules(owner_id);
+CREATE INDEX IF NOT EXISTS idx_diagnoses_owner_id ON public.diagnoses(owner_id);
+CREATE INDEX IF NOT EXISTS idx_farm_mapping_owner_id ON public.farm_mapping(owner_id);
+
 -- Create storage bucket for plant images
-INSERT INTO storage.buckets (id, name, public) 
-VALUES ('avdw5t0e8yrl_plant_images', 'avdw5t0e8yrl_plant_images', true);
+INSERT INTO storage.buckets (id, name, public)
+VALUES ('avdw5t0e8yrl_plant_images', 'avdw5t0e8yrl_plant_images', true)
+ON CONFLICT (id) DO NOTHING;
 
 -- Storage policies for plant images
-CREATE POLICY "Anyone can view plant images" ON storage.objects FOR SELECT USING (bucket_id = 'avdw5t0e8yrl_plant_images');
-CREATE POLICY "Authenticated users can upload plant images" ON storage.objects FOR INSERT WITH CHECK (bucket_id = 'avdw5t0e8yrl_plant_images' AND auth.role() = 'authenticated');
-CREATE POLICY "Users can update their own plant images" ON storage.objects FOR UPDATE USING (bucket_id = 'avdw5t0e8yrl_plant_images' AND auth.uid()::text = (storage.foldername(name))[1]);
-CREATE POLICY "Users can delete their own plant images" ON storage.objects FOR DELETE USING (bucket_id = 'avdw5t0e8yrl_plant_images' AND auth.uid()::text = (storage.foldername(name))[1]);
+DROP POLICY IF EXISTS "Anyone can view plant images" ON storage.objects;
+CREATE POLICY "Anyone can view plant images"
+ON storage.objects FOR SELECT
+USING (bucket_id = 'avdw5t0e8yrl_plant_images');
+
+DROP POLICY IF EXISTS "Authenticated users can upload plant images" ON storage.objects;
+CREATE POLICY "Authenticated users can upload plant images"
+ON storage.objects FOR INSERT
+TO authenticated
+WITH CHECK (bucket_id = 'avdw5t0e8yrl_plant_images');
+
+DROP POLICY IF EXISTS "Users can update their own plant images" ON storage.objects;
+CREATE POLICY "Users can update their own plant images"
+ON storage.objects FOR UPDATE
+TO authenticated
+USING (bucket_id = 'avdw5t0e8yrl_plant_images' AND owner = (select auth.uid()))
+WITH CHECK (bucket_id = 'avdw5t0e8yrl_plant_images' AND owner = (select auth.uid()));
+
+DROP POLICY IF EXISTS "Users can delete their own plant images" ON storage.objects;
+CREATE POLICY "Users can delete their own plant images"
+ON storage.objects FOR DELETE
+TO authenticated
+USING (bucket_id = 'avdw5t0e8yrl_plant_images' AND owner = (select auth.uid()));
 
 -- Create helper function to check admin role
 CREATE OR REPLACE FUNCTION is_admin(uid uuid)
-RETURNS boolean LANGUAGE sql SECURITY DEFINER AS $$
+RETURNS boolean LANGUAGE sql SECURITY DEFINER SET search_path = public AS $$
   SELECT EXISTS (
-    SELECT 1 FROM profiles p
-    WHERE p.id = uid AND p.role = 'admin'::user_role
+    SELECT 1 FROM public.profiles p
+    WHERE p.id = uid AND p.role = 'admin'::public.user_role
   );
 $$;
 
 -- Profiles RLS policies
 ALTER TABLE profiles ENABLE ROW LEVEL SECURITY;
-CREATE POLICY "Admins have full access to profiles" ON profiles FOR ALL TO authenticated USING (is_admin(auth.uid()));
-CREATE POLICY "Users can view their own profile" ON profiles FOR SELECT TO authenticated USING (auth.uid() = id);
-CREATE POLICY "Users can update their own profile" ON profiles FOR UPDATE TO authenticated USING (auth.uid() = id) WITH CHECK (role IS NOT DISTINCT FROM (SELECT role FROM profiles WHERE id = auth.uid()));
+CREATE POLICY "Admins have full access to profiles" ON profiles FOR ALL TO authenticated USING (is_admin((select auth.uid()))) WITH CHECK (is_admin((select auth.uid())));
+CREATE POLICY "Users can view their own profile" ON profiles FOR SELECT TO authenticated USING ((select auth.uid()) = id);
+CREATE POLICY "Users can insert their own profile" ON profiles FOR INSERT TO authenticated WITH CHECK ((select auth.uid()) = id);
+CREATE POLICY "Users can update their own profile" ON profiles FOR UPDATE TO authenticated USING ((select auth.uid()) = id) WITH CHECK ((select auth.uid()) = id AND role IS NOT DISTINCT FROM (SELECT role FROM profiles WHERE id = (select auth.uid())));
 
 -- Crops RLS policies
 ALTER TABLE crops ENABLE ROW LEVEL SECURITY;
-CREATE POLICY "Users can manage their own crops" ON crops FOR ALL TO authenticated USING (auth.uid() = owner_id);
+CREATE POLICY "Users can manage their own crops" ON crops FOR ALL TO authenticated USING ((select auth.uid()) = owner_id) WITH CHECK ((select auth.uid()) = owner_id);
 
 -- Livestock RLS policies
 ALTER TABLE livestock ENABLE ROW LEVEL SECURITY;
-CREATE POLICY "Users can manage their own livestock" ON livestock FOR ALL TO authenticated USING (auth.uid() = owner_id);
+CREATE POLICY "Users can manage their own livestock" ON livestock FOR ALL TO authenticated USING ((select auth.uid()) = owner_id) WITH CHECK ((select auth.uid()) = owner_id);
 
 -- Inventory RLS policies
 ALTER TABLE inventory ENABLE ROW LEVEL SECURITY;
-CREATE POLICY "Users can manage their own inventory" ON inventory FOR ALL TO authenticated USING (auth.uid() = owner_id);
+CREATE POLICY "Users can manage their own inventory" ON inventory FOR ALL TO authenticated USING ((select auth.uid()) = owner_id) WITH CHECK ((select auth.uid()) = owner_id);
 
 -- Equipment RLS policies
 ALTER TABLE equipment ENABLE ROW LEVEL SECURITY;
-CREATE POLICY "Users can manage their own equipment" ON equipment FOR ALL TO authenticated USING (auth.uid() = owner_id);
+CREATE POLICY "Users can manage their own equipment" ON equipment FOR ALL TO authenticated USING ((select auth.uid()) = owner_id) WITH CHECK ((select auth.uid()) = owner_id);
 
 -- Financial records RLS policies
 ALTER TABLE financial_records ENABLE ROW LEVEL SECURITY;
-CREATE POLICY "Users can manage their own financial records" ON financial_records FOR ALL TO authenticated USING (auth.uid() = owner_id);
+CREATE POLICY "Users can manage their own financial records" ON financial_records FOR ALL TO authenticated USING ((select auth.uid()) = owner_id) WITH CHECK ((select auth.uid()) = owner_id);
 
 -- Products RLS policies
 ALTER TABLE products ENABLE ROW LEVEL SECURITY;
 CREATE POLICY "Anyone can view products" ON products FOR SELECT TO authenticated USING (true);
-CREATE POLICY "Users can manage their own products" ON products FOR INSERT TO authenticated WITH CHECK (auth.uid() = owner_id);
-CREATE POLICY "Users can update their own products" ON products FOR UPDATE TO authenticated USING (auth.uid() = owner_id);
-CREATE POLICY "Users can delete their own products" ON products FOR DELETE TO authenticated USING (auth.uid() = owner_id);
+CREATE POLICY "Users can manage their own products" ON products FOR INSERT TO authenticated WITH CHECK ((select auth.uid()) = owner_id);
+CREATE POLICY "Users can update their own products" ON products FOR UPDATE TO authenticated USING ((select auth.uid()) = owner_id) WITH CHECK ((select auth.uid()) = owner_id);
+CREATE POLICY "Users can delete their own products" ON products FOR DELETE TO authenticated USING ((select auth.uid()) = owner_id);
 
 -- Orders RLS policies
 ALTER TABLE orders ENABLE ROW LEVEL SECURITY;
-CREATE POLICY "Sellers can view their orders" ON orders FOR SELECT TO authenticated USING (auth.uid() = seller_id);
-CREATE POLICY "Sellers can manage their orders" ON orders FOR ALL TO authenticated USING (auth.uid() = seller_id);
+CREATE POLICY "Sellers can manage their orders" ON orders FOR ALL TO authenticated USING ((select auth.uid()) = seller_id) WITH CHECK ((select auth.uid()) = seller_id);
 
 -- Alerts RLS policies
 ALTER TABLE alerts ENABLE ROW LEVEL SECURITY;
-CREATE POLICY "Users can view their own alerts" ON alerts FOR SELECT TO authenticated USING (auth.uid() = user_id);
-CREATE POLICY "Users can update their own alerts" ON alerts FOR UPDATE TO authenticated USING (auth.uid() = user_id);
+CREATE POLICY "Users can view their own alerts" ON alerts FOR SELECT TO authenticated USING ((select auth.uid()) = user_id);
+CREATE POLICY "Users can insert their own alerts" ON alerts FOR INSERT TO authenticated WITH CHECK ((select auth.uid()) = user_id);
+CREATE POLICY "Users can update their own alerts" ON alerts FOR UPDATE TO authenticated USING ((select auth.uid()) = user_id) WITH CHECK ((select auth.uid()) = user_id);
+CREATE POLICY "Users can delete their own alerts" ON alerts FOR DELETE TO authenticated USING ((select auth.uid()) = user_id);
 
 -- Farm logs RLS policies
 ALTER TABLE farm_logs ENABLE ROW LEVEL SECURITY;
-CREATE POLICY "Users can manage their own farm logs" ON farm_logs FOR ALL TO authenticated USING (auth.uid() = owner_id);
+CREATE POLICY "Users can manage their own farm logs" ON farm_logs FOR ALL TO authenticated USING ((select auth.uid()) = owner_id) WITH CHECK ((select auth.uid()) = owner_id);
 
 -- Crop plans RLS policies
 ALTER TABLE crop_plans ENABLE ROW LEVEL SECURITY;
-CREATE POLICY "Users can manage their own crop plans" ON crop_plans FOR ALL TO authenticated USING (auth.uid() = owner_id);
+CREATE POLICY "Users can manage their own crop plans" ON crop_plans FOR ALL TO authenticated USING ((select auth.uid()) = owner_id) WITH CHECK ((select auth.uid()) = owner_id);
 
 -- Irrigation schedules RLS policies
 ALTER TABLE irrigation_schedules ENABLE ROW LEVEL SECURITY;
-CREATE POLICY "Users can manage their own irrigation schedules" ON irrigation_schedules FOR ALL TO authenticated USING (auth.uid() = owner_id);
+CREATE POLICY "Users can manage their own irrigation schedules" ON irrigation_schedules FOR ALL TO authenticated USING ((select auth.uid()) = owner_id) WITH CHECK ((select auth.uid()) = owner_id);
 
 -- Diagnoses RLS policies
 ALTER TABLE diagnoses ENABLE ROW LEVEL SECURITY;
-CREATE POLICY "Users can manage their own diagnoses" ON diagnoses FOR ALL TO authenticated USING (auth.uid() = owner_id);
+CREATE POLICY "Users can manage their own diagnoses" ON diagnoses FOR ALL TO authenticated USING ((select auth.uid()) = owner_id) WITH CHECK ((select auth.uid()) = owner_id);
 
 -- Government schemes RLS policies (read-only for all)
 ALTER TABLE government_schemes ENABLE ROW LEVEL SECURITY;
-CREATE POLICY "Anyone can view government schemes" ON government_schemes FOR SELECT TO authenticated USING (true);
+CREATE POLICY "Anyone can view government schemes" ON government_schemes FOR SELECT TO anon, authenticated USING (true);
 
 -- Crop encyclopedia RLS policies (read-only for all)
 ALTER TABLE crop_encyclopedia ENABLE ROW LEVEL SECURITY;
-CREATE POLICY "Anyone can view crop encyclopedia" ON crop_encyclopedia FOR SELECT TO authenticated USING (true);
+CREATE POLICY "Anyone can view crop encyclopedia" ON crop_encyclopedia FOR SELECT TO anon, authenticated USING (true);
 
 -- Farm mapping RLS policies
 ALTER TABLE farm_mapping ENABLE ROW LEVEL SECURITY;
-CREATE POLICY "Users can manage their own farm mapping" ON farm_mapping FOR ALL TO authenticated USING (auth.uid() = owner_id);
+CREATE POLICY "Users can manage their own farm mapping" ON farm_mapping FOR ALL TO authenticated USING ((select auth.uid()) = owner_id) WITH CHECK ((select auth.uid()) = owner_id);
 
 -- Auto-sync users to profiles
 CREATE OR REPLACE FUNCTION handle_new_user()
@@ -328,24 +359,45 @@ AS $$
 DECLARE
   user_count int;
   extracted_username text;
+  meta_farm_type public.farm_type;
+  meta_gmail_id text;
 BEGIN
-  SELECT COUNT(*) INTO user_count FROM profiles;
-  
-  -- Extract username from email (remove @miaoda.com)
-  extracted_username := REPLACE(NEW.email, '@miaoda.com', '');
-  
-  INSERT INTO public.profiles (id, username, email, phone, role, farm_type)
+  SELECT COUNT(*) INTO user_count FROM public.profiles;
+
+  extracted_username := COALESCE(
+    NULLIF(NEW.raw_user_meta_data->>'username', ''),
+    REPLACE(COALESCE(NEW.email, NEW.id::text), '@miaoda.com', '')
+  );
+
+  meta_farm_type := CASE
+    WHEN (NEW.raw_user_meta_data->>'farm_type') IN ('rural', 'urban', 'both')
+      THEN (NEW.raw_user_meta_data->>'farm_type')::public.farm_type
+    ELSE 'both'::public.farm_type
+  END;
+
+  meta_gmail_id := NULLIF(NEW.raw_user_meta_data->>'gmail_id', '');
+
+  INSERT INTO public.profiles (id, username, email, gmail_id, phone, role, farm_type)
   VALUES (
     NEW.id,
     extracted_username,
     NEW.email,
+    meta_gmail_id,
     NEW.phone,
     CASE WHEN user_count = 0 THEN 'admin'::public.user_role ELSE 'user'::public.user_role END,
-    'both'::public.farm_type
-  );
+    meta_farm_type
+  )
+  ON CONFLICT (id) DO NOTHING;
+
   RETURN NEW;
 END;
 $$;
+
+DROP TRIGGER IF EXISTS on_auth_user_created ON auth.users;
+CREATE TRIGGER on_auth_user_created
+  AFTER INSERT ON auth.users
+  FOR EACH ROW
+  EXECUTE FUNCTION handle_new_user();
 
 DROP TRIGGER IF EXISTS on_auth_user_confirmed ON auth.users;
 CREATE TRIGGER on_auth_user_confirmed

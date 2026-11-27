@@ -169,7 +169,7 @@ export default function FarmRecords() {
     }
   };
 
-  const exportToCSV = () => {
+  const handleExportCSV = () => {
     if (!filteredLogs.length) {
       toast.error('No logs available for export');
       return;
@@ -339,7 +339,7 @@ export default function FarmRecords() {
 
           <div className="flex items-center gap-2 lg:justify-end">
             <Button variant="outline" onClick={clearFilters}>Reset</Button>
-            <Button variant="outline" onClick={exportToCSV}>
+            <Button variant="outline" onClick={handleExportCSV}>
               <Download className="mr-2 h-4 w-4" /> Export CSV
             </Button>
           </div>

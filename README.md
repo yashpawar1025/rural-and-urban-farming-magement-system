@@ -89,3 +89,60 @@ Configure environment variables and install relevant dependencies.If you need to
 ## Learn More
 
 You can also check the help documentation: Download and Building the app（ [https://intl.cloud.baidu.com/en/doc/MIAODA/s/download-and-building-the-app-en](https://intl.cloud.baidu.com/en/doc/MIAODA/s/download-and-building-the-app-en)）to learn more detailed content.
+
+## FastAPI Integration
+
+FastAPI is used here as a separate Python backend for custom server-side features, especially plant diagnosis and other ML-style endpoints. The frontend still uses Supabase for normal CRUD data.
+
+### Run the backend
+
+```powershell
+cd backend
+..\.venv\Scripts\pip install -r requirements.txt
+..\.venv\Scripts\uvicorn main:app --reload --host 127.0.0.1 --port 8000
+```
+
+### Connect the frontend
+
+Set this environment variable before starting Vite:
+
+```powershell
+$env:VITE_FASTAPI_URL = 'http://127.0.0.1:8000'
+```
+
+When the diagnosis page runs, it will try FastAPI first, then fall back to the existing Supabase Edge Function, and finally to the local disease dataset if needed.
+
+## Try it locally
+
+1. Start the backend (Windows):
+
+```powershell
+cd backend
+run_backend.bat
+```
+
+Or using the npm script from the repo root:
+
+```powershell
+npm run start:backend
+```
+
+2. Start the frontend (from repo root). Vite will pick up `.env` that contains `VITE_FASTAPI_URL`:
+
+```powershell
+npm i
+npx vite --host 127.0.0.1
+```
+
+3. Open the app at `http://127.0.0.1:5173` (default Vite port) and go to the Plant Diagnosis page.
+
+### Docker (optional)
+
+Build and run the backend in Docker:
+
+```bash
+docker build -t ru-farming-backend ./backend
+docker run -p 8000:8000 ru-farming-backend
+```
+
+The backend will be available at `http://127.0.0.1:8000` and the frontend will use that URL if `VITE_FASTAPI_URL` is set accordingly.

@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useAuth } from '@/contexts/AuthContext';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
@@ -10,9 +10,10 @@ import { toast } from 'sonner';
 import { User, Mail, MapPin, Calendar, Sprout, Edit, Copy, Check } from 'lucide-react';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import type { FarmType } from '@/types/types';
+import { updateProfile } from '@/db/api';
 
 export default function Profile() {
-  const { user, profile } = useAuth();
+  const { user, profile, refreshProfile } = useAuth();
   const [isEditing, setIsEditing] = useState(false);
   const [copiedField, setCopiedField] = useState<string | null>(null);
   const [editData, setEditData] = useState({
@@ -22,6 +23,17 @@ export default function Profile() {
     gmail_id: profile?.gmail_id || '',
   });
 
+  useEffect(() => {
+    if (profile) {
+      setEditData({
+        username: profile.username || '',
+        location: profile.location || '',
+        farm_type: profile.farm_type || ('both' as FarmType),
+        gmail_id: profile.gmail_id || '',
+      });
+    }
+  }, [profile]);
+
   const handleCopy = (text: string, field: string) => {
     navigator.clipboard.writeText(text);
     setCopiedField(field);
@@ -30,7 +42,18 @@ export default function Profile() {
 
   const handleSave = async () => {
     try {
-      // In production, this would update the profile in Supabase
+      if (!user) {
+        toast.error('Please sign in to update your profile');
+        return;
+      }
+      await updateProfile(user.id, {
+        username: editData.username.trim(),
+        location: editData.location.trim(),
+        farm_type: editData.farm_type,
+        gmail_id: editData.gmail_id.trim() || null,
+      });
+      localStorage.setItem('smartfarm_profile', JSON.stringify(editData));
+      await refreshProfile();
       toast.success('Profile updated successfully!');
       setIsEditing(false);
     } catch (error) {

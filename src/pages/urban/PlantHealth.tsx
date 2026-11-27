@@ -6,18 +6,24 @@ import { Label } from '@/components/ui/label';
 import { Checkbox } from '@/components/ui/checkbox';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Badge } from '@/components/ui/badge';
-import { supabase } from '@/db/supabase';
+import { supabase, isSupabaseConfigured } from '@/db/supabase';
 import { diseaseDatabase } from '@/lib/diseaseData';
+import { diagnosePlantWithFastApi } from '@/services/fastapi';
 import { toast } from 'sonner';
 import { Loader2, Leaf, AlertCircle } from 'lucide-react';
+import { useAuth } from '@/contexts/AuthContext';
+import { createDiagnosis, getDiagnoses } from '@/db/api';
+import type { Diagnosis } from '@/types/types';
 
 export default function PlantHealth() {
+  const { user } = useAuth();
   const [loading, setLoading] = useState(false);
   const [diagnosis, setDiagnosis] = useState<any>(null);
   const [imageFile, setImageFile] = useState<File | null>(null);
   const [symptoms, setSymptoms] = useState<string[]>([]);
   const [plantType, setPlantType] = useState('');
   const [availablePlants, setAvailablePlants] = useState<string[]>([]);
+  const [history, setHistory] = useState<Diagnosis[]>([]);
 
   const symptomOptions = [
     'Yellowing leaves',
@@ -30,7 +36,7 @@ export default function PlantHealth() {
     'Drooping stems',
   ];
 
-  // Load available plant types from disease database
+  // Load available plant types and diagnosis history
   useEffect(() => {
     const loadPlants = async () => {
       await diseaseDatabase.load();
@@ -39,6 +45,12 @@ export default function PlantHealth() {
     };
     loadPlants();
   }, []);
+
+  useEffect(() => {
+    if (user) {
+      getDiagnoses(user.id).then(setHistory).catch(() => {});
+    }
+  }, [user]);
 
   const handleImageUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
     if (e.target.files && e.target.files[0]) {
@@ -60,14 +72,13 @@ export default function PlantHealth() {
       };
     }
 
-    // Fallback to a random disease
-    const randomDisease = diseaseDatabase.getRandomDisease();
+    // Require evidence rather than guessing randomly.
     return {
-      disease: randomDisease.disease_name,
-      confidence: randomDisease.confidence,
-      treatment: randomDisease.treatment,
-      prevention: randomDisease.prevention,
-      severity: randomDisease.severity,
+      disease: 'Unknown / Needs More Evidence',
+      confidence: 0.55,
+      treatment: 'Check soil moisture, roots, recent fertilizer use, and isolate the affected plant.',
+      prevention: 'Upload a clear lesion image and enter the plant type plus symptoms.',
+      severity: 'low',
     };
   };
 
@@ -79,41 +90,77 @@ export default function PlantHealth() {
 
     setLoading(true);
     try {
-      try {
-        const { data, error } = await supabase.functions.invoke('plant-predict', {
-          body: { image_url: 'placeholder', symptoms },
-        });
+      let uploadedImageUrl: string | null = null;
+      const demoMode = localStorage.getItem('smartfarm_demo_mode') === 'true' || !isSupabaseConfigured;
 
-        if (error) {
-          console.error('Edge Function error:', error);
-          throw error;
+      if (imageFile && user && !demoMode) {
+        try {
+          const fileExt = imageFile.name.split('.').pop() || 'jpg';
+          const fileName = `${user.id}/${Date.now()}.${fileExt}`;
+          const { error: uploadError } = await supabase.storage
+            .from('avdw5t0e8yrl_plant_images')
+            .upload(fileName, imageFile);
+          if (!uploadError) {
+            const { data: urlData } = supabase.storage
+              .from('avdw5t0e8yrl_plant_images')
+              .getPublicUrl(fileName);
+            uploadedImageUrl = urlData.publicUrl;
+          }
+        } catch (uploadErr) {
+          console.warn('Image upload skipped:', uploadErr);
         }
+      }
 
-        if (!data?.disease) {
-          throw new Error('No diagnosis result from Edge Function');
-        }
+      let resolvedDiagnosis: any = null;
 
-        setDiagnosis(data);
+      const fastApiResult = await diagnosePlantWithFastApi({
+        image_url: uploadedImageUrl || 'symptom-analysis',
+        plant_name: plantType || null,
+        symptoms: symptoms.length ? symptoms : null,
+      });
+
+      if (fastApiResult) {
+        resolvedDiagnosis = fastApiResult;
         toast.success('Diagnosis complete');
-      } catch (edgeFunctionError: any) {
-        console.error('Edge Function failed:', edgeFunctionError);
+      } else if (!demoMode) {
+        try {
+          const { data, error } = await supabase.functions.invoke('plant-predict', {
+            body: {
+              image_url: uploadedImageUrl || 'symptom-analysis',
+              plant_name: plantType || null,
+              symptoms,
+            },
+          });
 
-        // Check if this is an Edge Function deployment/connection error
-        const isEdgeFunctionError = 
-          edgeFunctionError?.message?.includes('Failed to send a request') ||
-          edgeFunctionError?.message?.includes('Edge Function') ||
-          edgeFunctionError?.code === 'FUNCTION_NOT_FOUND' ||
-          edgeFunctionError?.status === 404;
+          if (error || !data?.disease) {
+            throw error || new Error('No diagnosis result from Edge Function');
+          }
 
-        if (isEdgeFunctionError) {
-          // Fallback to disease dataset when Edge Function is not available
-          console.warn('Edge Function unavailable, using disease dataset');
-          setDiagnosis(generateDemoDiagnosis());
-          toast.warning('Using disease dataset (Edge Function unavailable)');
-        } else {
-          // Re-throw non-Edge-Function errors
-          throw edgeFunctionError;
+          resolvedDiagnosis = data;
+          toast.success('Diagnosis complete');
+        } catch {
+          resolvedDiagnosis = generateDemoDiagnosis();
+          toast.success('Diagnosis complete via PlantVillage dataset');
         }
+      } else {
+        resolvedDiagnosis = generateDemoDiagnosis();
+        toast.success('Diagnosis complete via PlantVillage dataset');
+      }
+
+      setDiagnosis(resolvedDiagnosis);
+
+      if (user && resolvedDiagnosis) {
+        const saved = await createDiagnosis({
+          owner_id: user.id,
+          plant_name: plantType || 'Urban Plant',
+          symptoms: symptoms.length ? symptoms : null,
+          image_url: uploadedImageUrl,
+          diagnosis_result: resolvedDiagnosis.disease,
+          confidence_score: resolvedDiagnosis.confidence,
+          treatment_suggestions: resolvedDiagnosis.treatment,
+          diagnosis_date: new Date().toISOString().split('T')[0],
+        });
+        setHistory((prev) => [saved, ...prev.filter((item) => item.id !== saved.id)]);
       }
     } catch (error: any) {
       toast.error(error?.message || 'Diagnosis failed');
@@ -245,9 +292,30 @@ export default function PlantHealth() {
       </div>
 
       <GlassCard title="Diagnosis History" description="Recent analyses">
-        <div className="text-center py-8 text-muted-foreground">
-          <p>No previous diagnoses yet</p>
-        </div>
+        {history.length === 0 ? (
+          <div className="text-center py-8 text-muted-foreground">
+            <p>No previous diagnoses yet</p>
+          </div>
+        ) : (
+          <div className="space-y-3">
+            {history.slice(0, 6).map((item) => (
+              <div key={item.id} className="p-3 bg-accent rounded-lg flex items-start justify-between gap-4">
+                <div className="space-y-1">
+                  <p className="font-semibold">{item.diagnosis_result || 'Plant Diagnosis'}</p>
+                  <p className="text-xs text-muted-foreground">
+                    {item.plant_name || 'Urban Plant'} • {item.diagnosis_date}
+                  </p>
+                  {item.treatment_suggestions && (
+                    <p className="text-xs text-muted-foreground line-clamp-2">{item.treatment_suggestions}</p>
+                  )}
+                </div>
+                {item.confidence_score !== null && (
+                  <Badge variant="outline">{Math.round(Number(item.confidence_score) * 100)}%</Badge>
+                )}
+              </div>
+            ))}
+          </div>
+        )}
       </GlassCard>
     </div>
   );

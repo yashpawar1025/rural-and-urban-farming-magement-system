@@ -6,10 +6,10 @@ import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogTrigger } from '@/components/ui/dialog';
 import { Line } from 'react-chartjs-2';
-import { getIrrigationSchedules, createIrrigationSchedule } from '@/db/api';
+import { getIrrigationSchedules, createIrrigationSchedule, deleteIrrigationSchedule } from '@/db/api';
 import type { IrrigationSchedule } from '@/types/types';
 import { toast } from 'sonner';
-import { Plus, Droplets } from 'lucide-react';
+import { Plus, Droplets, Trash2 } from 'lucide-react';
 
 export default function Irrigation() {
   const { user } = useAuth();
@@ -46,6 +46,18 @@ export default function Irrigation() {
       getIrrigationSchedules(user.id).then(setSchedules);
     } catch (error) {
       toast.error('Operation failed');
+    }
+  };
+
+  const handleDelete = async (scheduleId: string) => {
+    if (!user) return;
+    try {
+      await deleteIrrigationSchedule(scheduleId);
+      setSchedules((prev) => prev.filter((s) => s.id !== scheduleId));
+      toast.success('Schedule deleted');
+    } catch (error) {
+      console.error('Failed to delete schedule:', error);
+      toast.error('Failed to delete schedule');
     }
   };
 
@@ -93,10 +105,21 @@ export default function Irrigation() {
               <div key={schedule.id} className="p-3 bg-accent rounded-lg">
                 <div className="flex items-center justify-between mb-2">
                   <h3 className="font-semibold">{schedule.plant_name}</h3>
-                  <Droplets className="h-5 w-5 text-primary" />
+                  <div className="flex items-center gap-2">
+                    <Droplets className="h-5 w-5 text-primary" />
+                    <Button
+                      variant="ghost"
+                      size="icon"
+                      className="h-7 w-7 text-destructive hover:text-destructive"
+                      onClick={() => handleDelete(schedule.id)}
+                      aria-label={`Delete schedule for ${schedule.plant_name}`}
+                    >
+                      <Trash2 className="h-4 w-4" />
+                    </Button>
+                  </div>
                 </div>
                 <div className="text-sm space-y-1">
-                  <p><span className="text-muted-foreground">Days:</span> {schedule.watering_days}</p>
+                  <p><span className="text-muted-foreground">Days:</span> {Array.isArray(schedule.watering_days) ? schedule.watering_days.join(', ') : schedule.watering_days}</p>
                   <p><span className="text-muted-foreground">Time:</span> {schedule.watering_time}</p>
                   <p><span className="text-muted-foreground">Daily Usage:</span> {schedule.daily_water_usage}L</p>
                 </div>

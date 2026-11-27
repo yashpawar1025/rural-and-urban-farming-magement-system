@@ -8,10 +8,10 @@ import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Textarea } from '@/components/ui/textarea';
 import { Skeleton } from '@/components/ui/skeleton';
-import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogTrigger } from '@/components/ui/dialog';
+import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, DialogTrigger } from '@/components/ui/dialog';
 import { Badge } from '@/components/ui/badge';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
-import { getEquipment, createEquipment, updateEquipment, deleteEquipment } from '@/db/api';
+import { getEquipment, createEquipment, updateEquipment, deleteEquipment, createFinancialRecord } from '@/db/api';
 import { isSupabaseConfigured } from '@/db/supabase';
 import type { Equipment } from '@/types/types';
 import { toast } from 'sonner';
@@ -180,6 +180,14 @@ export default function EquipmentManagement() {
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!user) return;
+    if (!formData.name.trim()) {
+      toast.error('Enter an equipment name');
+      return;
+    }
+    if (!formData.equipment_type.trim()) {
+      toast.error('Enter an equipment type');
+      return;
+    }
 
     try {
       if (editingItem) {
@@ -210,6 +218,36 @@ export default function EquipmentManagement() {
     } catch (error) {
       console.error('Equipment delete failed:', error);
       toast.error('Delete failed');
+    }
+  };
+
+  const markAsServiced = async (item: Equipment) => {
+    const today = new Date().toISOString().split('T')[0];
+    const nextService = new Date();
+    nextService.setDate(nextService.getDate() + 30);
+    const nextDate = nextService.toISOString().split('T')[0];
+    try {
+      await updateEquipment(item.id, {
+        last_maintenance_date: today,
+        next_maintenance_date: nextDate,
+        condition: item.condition === 'Out of Order' ? 'Fair' : item.condition,
+        notes: `${item.notes || ''}${item.notes ? ' ' : ''}Service completed on ${today}.`,
+      });
+      if (user) {
+        await createFinancialRecord({
+          owner_id: user.id,
+          record_type: 'expense',
+          amount: 250,
+          category: 'Equipment Maintenance',
+          description: `Scheduled maintenance service for ${item.name}`,
+          record_date: today,
+        });
+      }
+      toast.success(`${item.name} marked as serviced`);
+      refreshEquipment();
+    } catch (error) {
+      console.error('Maintenance update failed:', error);
+      toast.error('Could not update maintenance status');
     }
   };
 
@@ -412,6 +450,7 @@ export default function EquipmentManagement() {
               <DialogContent className="max-h-[90vh] overflow-y-auto">
                 <DialogHeader>
                   <DialogTitle>{editingItem ? 'Edit Equipment' : 'Add New Equipment'}</DialogTitle>
+                  <DialogDescription>Manage purchase, condition, service history, and next maintenance date.</DialogDescription>
                 </DialogHeader>
                 <form onSubmit={handleSubmit} className="space-y-4">
                   <div>
@@ -507,6 +546,10 @@ export default function EquipmentManagement() {
                   )}
                 </div>
                 <div className="flex gap-2 pt-1 md:flex-col">
+                  <Button size="sm" variant="outline" className="border-emerald-200 text-emerald-700" onClick={() => markAsServiced(item)}>
+                    <Wrench className="mr-1 h-4 w-4" />
+                    Serviced
+                  </Button>
                   <Button size="sm" variant="outline" onClick={() => { setEditingItem(item); setFormData({ name: item.name, equipment_type: item.equipment_type, purchase_date: item.purchase_date || '', last_maintenance_date: item.last_maintenance_date || '', next_maintenance_date: item.next_maintenance_date || '', condition: item.condition || '', notes: item.notes || '' }); setOpen(true); }}>
                     <Edit className="h-4 w-4" />
                   </Button>

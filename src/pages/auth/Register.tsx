@@ -85,15 +85,19 @@ export default function Register() {
 
     setLoading(true);
     setErrors({});
-    const { error } = await signUpWithUsername(username, password, farmType, gmailId || undefined);
+    const { error, hasSession } = await signUpWithUsername(username, password, farmType, gmailId || undefined);
     setLoading(false);
 
     if (error) {
       toast.error(error.message || 'Registration failed');
       setErrors({ username: error.message });
+    } else if (hasSession) {
+      toast.success('Account created! Welcome to SmartFarm!');
+      const targetPath = farmType === 'urban' ? '/urban/dashboard' : '/rural/dashboard';
+      navigate(targetPath, { replace: true });
     } else {
-      toast.success('Account created! Redirecting to login...');
-      setTimeout(() => navigate('/login'), 1000);
+      toast.success('Account created! Please sign in to continue.');
+      navigate('/login', { replace: true });
     }
   };
 

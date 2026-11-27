@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { useAuth } from '@/contexts/AuthContext';
 import { GlassCard } from '@/components/common/GlassCard';
-import { getCropEncyclopedia, createCrop } from '@/db/api';
+import { getCropEncyclopedia, getCrops, createCrop } from '@/db/api';
 import { isSupabaseConfigured } from '@/db/supabase';
 import type { CropEncyclopedia as CropEncyclopediaType } from '@/types/types';
 import { Input } from '@/components/ui/input';
@@ -95,8 +95,8 @@ export default function CropEncyclopedia() {
   const [viewMode, setViewMode] = useState<'grid' | 'list'>('grid');
   const [selectedCrop, setSelectedCrop] = useState<CropEncyclopediaType | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
-  const [favorites, setFavorites] = useState<string[]>([]);
   const [addingCropId, setAddingCropId] = useState<string | null>(null);
+  const [addedCropNames, setAddedCropNames] = useState<Set<string>>(new Set());
 
   const featuredCrop = useMemo(() => {
     if (!crops.length) return null;
@@ -127,6 +127,16 @@ export default function CropEncyclopedia() {
 
     setAddingCropId(crop.id);
     try {
+      const existingCrops = await getCrops(user.id);
+      const alreadyAdded = existingCrops.some((existingCrop) =>
+        existingCrop.name.trim().toLowerCase() === crop.name.trim().toLowerCase()
+      );
+      if (alreadyAdded) {
+        setAddedCropNames((current) => new Set(current).add(crop.name.toLowerCase()));
+        toast.info(`"${crop.name}" is already in your Crops Management`);
+        return;
+      }
+
       // Extract numeric yield if possible
       let numericYield: number | null = null;
       if (crop.expected_yield) {
@@ -140,11 +150,13 @@ export default function CropEncyclopedia() {
         owner_id: user.id,
         name: crop.name,
         variety: crop.name,
-        field_assigned: null as any,
+        field_assigned: null,
         planting_date: new Date().toISOString().split('T')[0],
-        expected_harvest_date: null as any, // Use null instead of empty string for date fields
+        expected_harvest_date: null,
         growth_stage: 'seedling' as const,
         expected_yield: numericYield,
+        actual_harvest_date: null,
+        actual_yield: null,
         image_url: crop.image_url || null,
         notes: `Added from encyclopedia. Soil: ${crop.soil_type}. Season: ${crop.growing_season}. Fertilizers: ${crop.recommended_fertilizers}. ${crop.description || ''}`,
       };
@@ -152,6 +164,7 @@ export default function CropEncyclopedia() {
       console.log('Adding crop with data:', cropData);
 
       await createCrop(cropData);
+      setAddedCropNames((current) => new Set(current).add(crop.name.toLowerCase()));
       toast.success(`"${crop.name}" added to your Crops Management!`, {
         description: 'You can now manage this crop in your farm records.',
       });
@@ -214,6 +227,22 @@ export default function CropEncyclopedia() {
 
     loadCrops();
   }, []);
+
+  useEffect(() => {
+    if (!user) return;
+
+    getCrops(user.id)
+      .then((farmCrops) => {
+        setAddedCropNames(new Set(
+          farmCrops
+            .filter((farmCrop) => farmCrop.notes?.includes('Added from encyclopedia'))
+            .map((farmCrop) => farmCrop.name.toLowerCase())
+        ));
+      })
+      .catch((error) => {
+        console.error('Failed to load existing farm crops:', error);
+      });
+  }, [user]);
 
   useEffect(() => {
     let filtered = [...crops];
@@ -480,12 +509,17 @@ export default function CropEncyclopedia() {
                         e.stopPropagation();
                         handleAddToFarm(crop);
                       }}
-                      disabled={addingCropId === crop.id}
+                      disabled={addingCropId === crop.id || addedCropNames.has(crop.name.toLowerCase())}
                     >
                       {addingCropId === crop.id ? (
                         <>
                           <Loader2 className="mr-2 h-4 w-4 animate-spin" />
                           Adding...
+                        </>
+                      ) : addedCropNames.has(crop.name.toLowerCase()) ? (
+                        <>
+                          <Sprout className="mr-2 h-4 w-4" />
+                          Added to Farm
                         </>
                       ) : (
                         <>
@@ -547,12 +581,17 @@ export default function CropEncyclopedia() {
                         e.stopPropagation();
                         handleAddToFarm(crop);
                       }}
-                      disabled={addingCropId === crop.id}
+                      disabled={addingCropId === crop.id || addedCropNames.has(crop.name.toLowerCase())}
                     >
                       {addingCropId === crop.id ? (
                         <>
                           <Loader2 className="mr-2 h-4 w-4 animate-spin" />
                           Adding...
+                        </>
+                      ) : addedCropNames.has(crop.name.toLowerCase()) ? (
+                        <>
+                          <Sprout className="mr-2 h-4 w-4" />
+                          Added to Farm
                         </>
                       ) : (
                         <>
@@ -635,12 +674,17 @@ export default function CropEncyclopedia() {
                     onClick={() => {
                       handleAddToFarm(selectedCrop);
                     }}
-                    disabled={addingCropId === selectedCrop.id}
+                    disabled={addingCropId === selectedCrop.id || addedCropNames.has(selectedCrop.name.toLowerCase())}
                   >
                     {addingCropId === selectedCrop.id ? (
                       <>
                         <Loader2 className="mr-2 h-4 w-4 animate-spin" />
                         Adding to Farm...
+                      </>
+                    ) : addedCropNames.has(selectedCrop.name.toLowerCase()) ? (
+                      <>
+                        <Sprout className="mr-2 h-4 w-4" />
+                        Added to My Farm
                       </>
                     ) : (
                       <>

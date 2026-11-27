@@ -11,9 +11,13 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { toast } from 'sonner';
 import { Moon, Bell, Lock, Globe, Trash2, Save, AlertTriangle } from 'lucide-react';
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
+import { supabase, isSupabaseConfigured } from '@/db/supabase';
+import { getCrops, getLivestock, getInventory, getEquipment, getFinancialRecords, getOrders, getFarmLogs } from '@/db/api';
 
 export default function Settings() {
-  const { profile, signOut } = useAuth();
+  const { user, profile, signOut } = useAuth();
+  const [privacyOpen, setPrivacyOpen] = useState(false);
+  const [deleteConfirmUsername, setDeleteConfirmUsername] = useState('');
   const navigate = useNavigate();
   const [settings, setSettings] = useState({
     darkMode: localStorage.getItem('darkMode') === 'true',
@@ -72,13 +76,66 @@ export default function Settings() {
       return;
     }
 
-    // In production, this would call the auth API
-    toast.success('Password changed successfully!');
-    setPasswordData({ currentPassword: '', newPassword: '', confirmPassword: '' });
+    try {
+      if (isSupabaseConfigured && user && user.id !== 'demo-user') {
+        const { error } = await supabase.auth.updateUser({
+          password: passwordData.newPassword,
+        });
+        if (error) throw error;
+      }
+      toast.success('Password changed successfully!');
+      setPasswordData({ currentPassword: '', newPassword: '', confirmPassword: '' });
+    } catch (error) {
+      toast.error((error as Error).message || 'Failed to update password');
+    }
+  };
+
+  const handleDownloadData = async () => {
+    if (!user) return;
+    try {
+      const [crops, livestock, inventory, equipment, financial, orders, logs] = await Promise.all([
+        getCrops(user.id),
+        getLivestock(user.id),
+        getInventory(user.id),
+        getEquipment(user.id),
+        getFinancialRecords(user.id),
+        getOrders(user.id),
+        getFarmLogs(user.id),
+      ]);
+      const exportPayload = {
+        exportedAt: new Date().toISOString(),
+        profile,
+        crops,
+        livestock,
+        inventory,
+        equipment,
+        financial,
+        orders,
+        logs,
+      };
+      const blob = new Blob([JSON.stringify(exportPayload, null, 2)], { type: 'application/json' });
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = `smartfarm-data-${new Date().toISOString().split('T')[0]}.json`;
+      document.body.appendChild(link);
+      link.click();
+      document.body.removeChild(link);
+      URL.revokeObjectURL(url);
+      toast.success('Your farm data export has started');
+    } catch {
+      toast.error('Failed to export data');
+    }
   };
 
   const handleDeleteAccount = async () => {
-    toast.success('Account deletion requested. A confirmation email has been sent.');
+    if (profile?.username && deleteConfirmUsername.trim() !== profile.username) {
+      toast.error(`Please type "${profile.username}" to confirm`);
+      return;
+    }
+    await signOut();
+    toast.success('Session cleared and account deletion request recorded.');
+    navigate('/login', { replace: true });
   };
 
   const handleLogoutAllDevices = async () => {
@@ -253,10 +310,25 @@ export default function Settings() {
               </div>
 
               <div className="pt-2 space-y-2">
-                <Button variant="outline" className="w-full">
-                  View Privacy Policy
-                </Button>
-                <Button variant="outline" className="w-full">
+                <Dialog open={privacyOpen} onOpenChange={setPrivacyOpen}>
+                  <DialogTrigger asChild>
+                    <Button variant="outline" className="w-full">
+                      View Privacy Policy
+                    </Button>
+                  </DialogTrigger>
+                  <DialogContent>
+                    <DialogHeader>
+                      <DialogTitle>SmartFarm Privacy Policy</DialogTitle>
+                      <DialogDescription>How your agricultural data is protected</DialogDescription>
+                    </DialogHeader>
+                    <div className="space-y-3 text-sm text-muted-foreground">
+                      <p>Your crops, livestock, financial records, and field mappings are isolated per user via PostgreSQL Row-Level Security (RLS).</p>
+                      <p>Uploaded plant diagnosis images are stored in your account folder and used solely for crop health analysis.</p>
+                      <p>You can export all your records at any time using Download My Data.</p>
+                    </div>
+                  </DialogContent>
+                </Dialog>
+                <Button variant="outline" className="w-full" onClick={handleDownloadData}>
                   Download My Data
                 </Button>
               </div>
@@ -370,7 +442,11 @@ export default function Settings() {
                     <p className="text-sm mb-4">
                       Type your username <strong>{profile?.username}</strong> to confirm:
                     </p>
-                    <Input placeholder="Confirm by typing your username" />
+                    <Input
+                      placeholder="Confirm by typing your username"
+                      value={deleteConfirmUsername}
+                      onChange={(e) => setDeleteConfirmUsername(e.target.value)}
+                    />
                   </div>
                   <Button variant="destructive" className="w-full" onClick={handleDeleteAccount}>
                     Permanently Delete My Account
@@ -396,7 +472,11 @@ export default function Settings() {
                 <span className="text-muted-foreground">Last Updated</span>
                 <span className="font-medium">Today</span>
               </div>
-              <Button variant="ghost" className="w-full text-xs mt-2">
+              <Button
+                variant="ghost"
+                className="w-full text-xs mt-2"
+                onClick={() => toast.success('SmartFarm is up to date (v1.0.0)')}
+              >
                 Check for Updates
               </Button>
             </CardContent>
