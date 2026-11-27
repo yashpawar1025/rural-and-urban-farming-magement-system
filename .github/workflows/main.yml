@@ -31,10 +31,9 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: 20
-          cache: pnpm
 
       - name: Install dependencies
-        run: pnpm install --frozen-lockfile || pnpm install
+        run: pnpm install --no-frozen-lockfile
 
       - name: Build for GitHub Pages
         env:
@@ -44,7 +43,7 @@ jobs:
           VITE_PROJECT_NAME: SmartFarm
           VITE_PROJECT_ID: hucjvhxtwmncqcmfdbja
         run: |
-          npx vite build --base=/rural-and-urban-farming-magement-system/
+          pnpm exec vite build --base=/rural-and-urban-farming-magement-system/
           cp dist/index.html dist/404.html
 
       - name: Setup Pages
