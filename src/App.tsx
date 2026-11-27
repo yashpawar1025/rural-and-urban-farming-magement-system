@@ -9,7 +9,7 @@ import routes from './routes';
 
 const App: React.FC = () => {
   return (
-    <Router>
+    <Router basename={import.meta.env.BASE_URL}>
       <AuthProvider>
         <RouteGuard>
           <IntersectObserver />

@@ -22,7 +22,7 @@ class DiseaseDatabase {
     if (this.loaded) return;
 
     try {
-      const response = await fetch(`/plant_diseases.csv?v=${Date.now()}`, { cache: 'no-store' });
+      const response = await fetch(`${import.meta.env.BASE_URL}plant_diseases.csv?v=${Date.now()}`, { cache: 'no-store' });
       if (!response.ok) {
         console.warn('Disease dataset not found, using fallback data');
         this.diseases = this.getFallbackDiseases();
